@@ -3,7 +3,10 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 const { Client } = require('pg');
 
 async function main() {
-    const pg = new Client({ connectionString: process.env.DATABASE_URL });
+    const pg = new Client({
+        connectionString: process.env.DATABASE_URL,
+        ssl: { rejectUnauthorized: false }
+    });
     await pg.connect();
 
     try {
