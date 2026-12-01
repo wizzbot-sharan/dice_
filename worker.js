@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
-const { sendGraphMail, formatStartMail, formatStopReportMail } = require('./lib/mailer');
+const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./lib/mailer');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1027,14 +1027,15 @@ async function terminateJobRun(reason) {
     }
     isBrowserIdleClosed = false;
 
-    if (currentRunId) {
+    const runIdToFinalize = claimActiveRunId(() => currentRunId, () => { currentRunId = null; });
+    if (runIdToFinalize) {
         try {
             const stats = await queryDB(`
                 SELECT 
                     COUNT(*) FILTER (WHERE status = 'Completed') as completed,
                     COUNT(*) FILTER (WHERE status != 'Completed') as failed
                 FROM dicev2_applied_jobs WHERE run_id = $1
-            `, [currentRunId]);
+            `, [runIdToFinalize]);
             await queryDB(`
                 UPDATE dicev2_runs 
                 SET status = 'completed', 
@@ -1042,28 +1043,16 @@ async function terminateJobRun(reason) {
                     total_completed = $2,
                     total_failed = $3
                 WHERE run_id = $1
-            `, [currentRunId, parseInt(stats[0]?.completed || 0, 10), parseInt(stats[0]?.failed || 0, 10)]);
-            sysLog(`[RUN] Finalized run session: ${currentRunId} (${stats[0]?.completed} completed, ${stats[0]?.failed} failed)`);
+            `, [runIdToFinalize, parseInt(stats[0]?.completed || 0, 10), parseInt(stats[0]?.failed || 0, 10)]);
+            sysLog(`[RUN] Finalized run session: ${runIdToFinalize} (${stats[0]?.completed} completed, ${stats[0]?.failed} failed)`);
 
             try {
-                const clientBreakdown = await queryDB(`
-                    SELECT
-                        j.applywizz_id,
-                        COALESCE(MAX(c.full_name), '') as full_name,
-                        COUNT(*) FILTER (WHERE j.status = 'Completed')::int as completed_count,
-                        COUNT(*) FILTER (WHERE j.status != 'Completed')::int as failed_count,
-                        STRING_AGG(DISTINCT NULLIF(j.reason, ''), ', ') FILTER (WHERE j.status != 'Completed') as failure_reasons
-                    FROM dicev2_applied_jobs j
-                    LEFT JOIN clients_additional_info c ON j.applywizz_id = c.applywizz_id
-                    WHERE j.run_id = $1
-                    GROUP BY j.applywizz_id
-                    ORDER BY completed_count DESC, failed_count DESC, j.applywizz_id ASC
-                `, [currentRunId]);
+                const clientBreakdown = await queryDB(STOP_REPORT_BREAKDOWN_SQL, [runIdToFinalize]);
                 const clientsWithApplied = clientBreakdown.filter(r => r.completed_count >= 1).length;
                 const totalApplications = parseInt(stats[0]?.completed || 0, 10);
                 const totalFailed = parseInt(stats[0]?.failed || 0, 10);
                 const stopMail = formatStopReportMail({
-                    runId: currentRunId,
+                    runId: runIdToFinalize,
                     clientsWithApplied,
                     totalApplications,
                     totalFailed,
@@ -1081,7 +1070,6 @@ async function terminateJobRun(reason) {
         } catch (e) {
             sysLog(`[RUN] Error finalizing run session: ${e.message}`);
         }
-        currentRunId = null;
     }
 
     activeUsers.clear();

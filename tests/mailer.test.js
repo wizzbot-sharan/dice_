@@ -5,7 +5,9 @@ const {
     escapeHtml,
     formatStartMail,
     formatStopReportMail,
-    sendGraphMail
+    sendGraphMail,
+    claimActiveRunId,
+    STOP_REPORT_BREAKDOWN_SQL
 } = require('../lib/mailer');
 
 test('parseReceivers trims whitespace and drops empty entries', () => {
@@ -127,4 +129,23 @@ test('sendGraphMail returns sent=false on Graph API HTTP error without throwing'
 
     assert.equal(res.sent, false);
     assert.ok(res.reason.includes('403'));
+});
+
+test('claimActiveRunId claims runId atomically once across concurrent callers', async () => {
+    let activeRunId = 'RUN-2026-12-01';
+    const claim = () => claimActiveRunId(() => activeRunId, () => { activeRunId = null; });
+
+    const [first, second] = await Promise.all([
+        Promise.resolve().then(claim),
+        Promise.resolve().then(claim)
+    ]);
+
+    assert.equal(first, 'RUN-2026-12-01');
+    assert.equal(second, null);
+    assert.equal(activeRunId, null);
+});
+
+test('STOP_REPORT_BREAKDOWN_SQL aggregates dicev2_applied_jobs before joining clients_additional_info', () => {
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /WITH\s+agg\s+AS\s*\(/i);
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /GROUP\s+BY\s+applywizz_id[\s\S]*LEFT\s+JOIN/i);
 });
