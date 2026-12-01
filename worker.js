@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
+const { sendGraphMail, formatStartMail, formatStopReportMail } = require('./lib/mailer');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -138,6 +139,21 @@ async function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
         `, [runId, runName, targetDate]);
         currentRunId = runId;
         sysLog(`[RUN] Registered new daily run session: ${runId} ("${runName}")`);
+
+        try {
+            const activeRes = await queryDB("SELECT COUNT(DISTINCT applywizz_id) as count FROM clients_additional_info WHERE applywizz_id IS NOT NULL AND applywizz_id NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)");
+            const activeCount = parseInt(activeRes[0]?.count || 0, 10);
+            const startMail = formatStartMail(activeCount);
+            const mailRes = await sendGraphMail(startMail);
+            if (mailRes.sent) {
+                sysLog(`[MAIL] Start notification sent (${activeCount} active clients).`);
+            } else {
+                sysLog(`[MAIL] Start notification skipped/failed: ${mailRes.reason}`);
+            }
+        } catch (mailErr) {
+            sysLog(`[MAIL] Start notification error: ${mailErr.message}`);
+        }
+
         return { run_id: runId, name: runName, status: 'running' };
     } catch (e) {
         sysLog(`Error in getOrCreateDailyRun: ${e.message}`);
@@ -1028,6 +1044,40 @@ async function terminateJobRun(reason) {
                 WHERE run_id = $1
             `, [currentRunId, parseInt(stats[0]?.completed || 0, 10), parseInt(stats[0]?.failed || 0, 10)]);
             sysLog(`[RUN] Finalized run session: ${currentRunId} (${stats[0]?.completed} completed, ${stats[0]?.failed} failed)`);
+
+            try {
+                const clientBreakdown = await queryDB(`
+                    SELECT
+                        j.applywizz_id,
+                        COALESCE(MAX(c.full_name), '') as full_name,
+                        COUNT(*) FILTER (WHERE j.status = 'Completed')::int as completed_count,
+                        COUNT(*) FILTER (WHERE j.status != 'Completed')::int as failed_count,
+                        STRING_AGG(DISTINCT NULLIF(j.reason, ''), ', ') FILTER (WHERE j.status != 'Completed') as failure_reasons
+                    FROM dicev2_applied_jobs j
+                    LEFT JOIN clients_additional_info c ON j.applywizz_id = c.applywizz_id
+                    WHERE j.run_id = $1
+                    GROUP BY j.applywizz_id
+                    ORDER BY completed_count DESC, failed_count DESC, j.applywizz_id ASC
+                `, [currentRunId]);
+                const clientsWithApplied = clientBreakdown.filter(r => r.completed_count >= 1).length;
+                const totalApplications = parseInt(stats[0]?.completed || 0, 10);
+                const totalFailed = parseInt(stats[0]?.failed || 0, 10);
+                const stopMail = formatStopReportMail({
+                    runId: currentRunId,
+                    clientsWithApplied,
+                    totalApplications,
+                    totalFailed,
+                    clientBreakdown
+                });
+                const mailRes = await sendGraphMail(stopMail);
+                if (mailRes.sent) {
+                    sysLog(`[MAIL] Stop report sent (${clientsWithApplied} clients with 1+ applied, ${totalApplications} total applied).`);
+                } else {
+                    sysLog(`[MAIL] Stop report skipped/failed: ${mailRes.reason}`);
+                }
+            } catch (mailErr) {
+                sysLog(`[MAIL] Stop report error: ${mailErr.message}`);
+            }
         } catch (e) {
             sysLog(`[RUN] Error finalizing run session: ${e.message}`);
         }
