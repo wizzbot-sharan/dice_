@@ -8,6 +8,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./lib/mailer');
+const { createApplicationsRouter } = require('./lib/applicationsApi');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1809,6 +1810,9 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Public Applications API for the Ticketing tool (ported from the FastAPI "Dice" service).
+app.use(createApplicationsRouter({ queryDB }));
 
 app.post('/api/auth/login', async (req, res) => {
     try {
