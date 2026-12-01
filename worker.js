@@ -6,6 +6,7 @@ const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
+const { buildExistingJobKeys, filterUnqueuedJobs } = require('./lib/queueHelpers');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1155,27 +1156,21 @@ async function pollAndIngestNewJobs() {
               );
         `);
 
-        const existingUrls = new Set([
-            ...jobQueue.map(j => j.url),
-            ...masterBacklog.map(j => j.url)
-        ]);
+        const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
 
         const todayCountsMap = await getTodayCompletedCountsMap();
         for (const [uid, count] of todayCountsMap.entries()) {
             clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
         }
 
-        const newJobs = [];
-        for (const row of freshJobs) {
-            if (existingUrls.has(row.url)) continue;
-            if (purgedClientsToday.has(row.applywizz_id)) continue;
-            if (blacklistedClients.has(row.applywizz_id)) continue;
-            if ((clientSuccessCounts[row.applywizz_id] || 0) >= 10) continue;
-            if (fatalLoginClients.has(row.applywizz_id)) continue;
-
-            existingUrls.add(row.url);
-            newJobs.push(row);
-        }
+        const eligibleRows = freshJobs.filter(row => {
+            if (purgedClientsToday.has(row.applywizz_id)) return false;
+            if (blacklistedClients.has(row.applywizz_id)) return false;
+            if ((clientSuccessCounts[row.applywizz_id] || 0) >= 10) return false;
+            if (fatalLoginClients.has(row.applywizz_id)) return false;
+            return true;
+        });
+        const newJobs = filterUnqueuedJobs(eligibleRows, existingKeys);
 
         if (newJobs.length === 0) {
             sysLog('[POLLER] No new matching scraped jobs found during check.');
@@ -1456,9 +1451,9 @@ async function startJobRun(isFresh = true) {
             return;
         }
 
-        // Deduplicate against active memory
-        const existingUrls = new Set([...jobQueue.map(j => j.url), ...masterBacklog.map(j => j.url)]);
-        const newJobs = rawJobs.filter(j => !existingUrls.has(j.url));
+        // Deduplicate against active memory per (applywizz_id, url)
+        const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
+        const newJobs = filterUnqueuedJobs(rawJobs, existingKeys);
 
         if (newJobs.length === 0) {
             sysLog('[MERGE] All remaining jobs are already in memory. Continuing.');
@@ -1697,8 +1692,8 @@ async function pollClientStatusApi() {
 
             if (jobs.length === 0) continue;
 
-            const existingUrls = new Set([...jobQueue.map(j => j.url), ...masterBacklog.map(j => j.url)]);
-            const freshJobs = jobs.filter(j => !existingUrls.has(j.url));
+            const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
+            const freshJobs = filterUnqueuedJobs(jobs, existingKeys);
             if (freshJobs.length === 0) continue;
 
             // Only queue up to remaining quota for today
@@ -2711,9 +2706,9 @@ app.post('/api/run-client', async (req, res) => {
             });
         }
 
-        // Deduplicate against active queues
-        const existingUrls = new Set([...jobQueue.map(j => j.url), ...masterBacklog.map(j => j.url)]);
-        const unqueuedJobs = jobs.filter(j => !existingUrls.has(j.url));
+        // Deduplicate against active queues per (applywizz_id, url)
+        const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
+        const unqueuedJobs = filterUnqueuedJobs(jobs, existingKeys);
         const remainingQuota = extend_cap ? unqueuedJobs.length : Math.max(1, 10 - todayCount);
         const freshJobs = unqueuedJobs.slice(0, remainingQuota);
 
