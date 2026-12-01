@@ -6,7 +6,7 @@ const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
-const { buildExistingJobKeys, filterUnqueuedJobs } = require('./lib/queueHelpers');
+const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -838,15 +838,18 @@ async function runAutomation(job) {
             const nextJobIndex = masterBacklog.findIndex(j => j.applywizz_id === applywizz_id);
             if (nextJobIndex !== -1) {
                 const nextJob = masterBacklog.splice(nextJobIndex, 1)[0];
-                const delayMs = Math.floor(Math.random() * (30 - 20 + 1) + 20) * 60 * 1000;
-                const targetTime = Date.now() + delayMs;
+                const sched = computeNextJobSchedule(jobReason);
 
-                nextJob.status = 'COOLDOWN';
-                nextJob.cooldown_until_ms = targetTime;
-                nextJob.cooldown_until = new Date(targetTime).toLocaleTimeString();
+                nextJob.status = sched.status;
+                nextJob.cooldown_until_ms = sched.cooldown_until_ms;
+                nextJob.cooldown_until = sched.cooldown_until;
 
                 jobQueue.push(nextJob);
-                log(applywizz_id, `Next job pulled. On 20-30 min COOLDOWN until ${nextJob.cooldown_until}`);
+                if (sched.skipCooldown) {
+                    log(applywizz_id, `Next job pulled immediately as PENDING (skipped cooldown after no_apply_button).`);
+                } else {
+                    log(applywizz_id, `Next job pulled. On 20-30 min COOLDOWN until ${nextJob.cooldown_until}`);
+                }
             }
         }
 

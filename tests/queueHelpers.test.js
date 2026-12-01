@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const {
     jobDedupKey,
     buildExistingJobKeys,
-    filterUnqueuedJobs
+    filterUnqueuedJobs,
+    computeNextJobSchedule
 } = require('../lib/queueHelpers');
 
 test('jobDedupKey scopes by applywizz_id and url', () => {
@@ -42,4 +43,27 @@ test('filterUnqueuedJobs keeps shared URLs across different clients and drops sa
             'AWL-2::https://dice.com/job/shared'
         ]
     );
+});
+
+test('computeNextJobSchedule skips cooldown when jobReason is no_apply_button', () => {
+    const sched = computeNextJobSchedule('no_apply_button', 1700000000000, () => 0.5);
+    assert.equal(sched.skipCooldown, true);
+    assert.equal(sched.status, 'PENDING');
+    assert.equal(sched.cooldown_until_ms, 0);
+    assert.equal(sched.cooldown_until, '');
+    assert.equal(sched.delayMs, 0);
+});
+
+test('computeNextJobSchedule applies 20-30 min cooldown for Completed and other failures', () => {
+    const minSched = computeNextJobSchedule('', 1700000000000, () => 0);
+    assert.equal(minSched.skipCooldown, false);
+    assert.equal(minSched.status, 'COOLDOWN');
+    assert.equal(minSched.delayMs, 20 * 60 * 1000);
+    assert.equal(minSched.cooldown_until_ms, 1700000000000 + 20 * 60 * 1000);
+    assert.ok(minSched.cooldown_until.length > 0);
+
+    const maxSched = computeNextJobSchedule('Login Timeout: Did not reach Next/Submit button after login.', 1700000000000, () => 0.9999);
+    assert.equal(maxSched.skipCooldown, false);
+    assert.equal(maxSched.status, 'COOLDOWN');
+    assert.equal(maxSched.delayMs, 30 * 60 * 1000);
 });
