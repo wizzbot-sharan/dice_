@@ -8,8 +8,12 @@ const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs } = require('./lib/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./lib/mailer');
+<<<<<<< HEAD
 const { createLoginHandler } = require('./lib/dashboardAuth');
 const { createJobQueueState } = require('./lib/jobQueue');
+=======
+const { createApplicationsRouter } = require('./lib/applicationsApi');
+>>>>>>> 8342f6831d4d6760e4fb7488eca9e6c3d0bcdb6c
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1690,7 +1694,29 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+<<<<<<< HEAD
 app.post('/api/auth/login', createLoginHandler());
+=======
+// Public Applications API for the Ticketing tool (ported from the FastAPI "Dice" service).
+app.use(createApplicationsRouter({ queryDB }));
+
+app.post('/api/auth/login', async (req, res) => {
+    try {
+        const { username, password } = req.body || {};
+        const expectedUser = (process.env.DASHBOARD_USERNAME || 'admin').trim();
+        const expectedPass = (process.env.DASHBOARD_PASSWORD || 'applywizz2026').trim();
+        const inputUser = (username ? String(username) : '').trim();
+        const inputPass = (password ? String(password) : '').trim();
+
+        if (inputUser === expectedUser && inputPass === expectedPass) {
+            return res.json({ success: true, token: 'applywizz-session-token' });
+        }
+        return res.status(401).json({ error: 'Invalid username or password' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+>>>>>>> 8342f6831d4d6760e4fb7488eca9e6c3d0bcdb6c
 
 const TZ_MAP = {
     IST: 'Asia/Kolkata',
