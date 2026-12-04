@@ -11,6 +11,7 @@ const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, 
 const { createLoginHandler } = require('./lib/dashboardAuth');
 const { createJobQueueState } = require('./lib/jobQueue');
 const { createApplicationsRouter } = require('./lib/applicationsApi');
+const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -116,11 +117,6 @@ let fatalLoginClients = new Set();
 let isRunActive = false;
 let isArchivingInProgress = false;
 let currentRunId = null;
-
-function getTargetCycleDate(date = new Date()) {
-    const cycleMs = date.getTime() + (5.5 * 3600 * 1000) - (17 * 3600 * 1000);
-    return new Date(cycleMs).toISOString().slice(0, 10);
-}
 
 async function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
     const runId = `RUN-${targetDate}`;
@@ -277,40 +273,6 @@ function extractCleanText(html) {
         .replace(/&gt;/g, '>');
     text = text.replace(/\n\s*\n/g, '\n\n').trim();
     return text;
-}
-
-// --- TIME & SCHEDULE HELPERS ---
-function isScheduledDay(date = new Date()) {
-    const cronExpr = process.env.CRON_SCHEDULE;
-    if (!cronExpr) return true;
-    try {
-        const parsed = cron.parse(cronExpr);
-        let evalDate = date;
-        const minutes = getIstMinutes(date);
-        // If between midnight and 2:00 AM IST, evaluate schedule against the start day (yesterday)
-        if (minutes < 120) {
-            evalDate = new Date(date.getTime() - 3 * 60 * 60 * 1000);
-        }
-        const istDate = new Date(evalDate.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-        const istDay = istDate.getDay(); // 0 is Sunday, 1 is Monday ... 6 is Saturday
-        return parsed.dayOfWeek.includes(istDay) || (istDay === 0 && parsed.dayOfWeek.includes(7));
-    } catch (e) {
-        return true;
-    }
-}
-
-function getIstMinutes(date = new Date()) {
-    return (date.getUTCHours() * 60 + date.getUTCMinutes() + 330) % 1440;
-}
-
-function isWithinOperatingHours(date = new Date()) {
-    if (process.env.ENABLE_MIDNIGHT_FLUSH === 'false') {
-        return true;
-    }
-    if (!isScheduledDay(date)) return false;
-    const minutes = getIstMinutes(date);
-    // 5:00 PM IST = 1020 minutes; 2:00 AM IST = 120 minutes
-    return minutes >= 1020 || minutes < 120;
 }
 
 function cleanCompanyName(company) {
@@ -2731,10 +2693,6 @@ initializeDatabase().catch(e => console.error("DB Init Error:", e));
 
 // Schedule Daily Hard Stop at 2:00 AM IST (Asia/Kolkata)
 cron.schedule('0 2 * * *', async () => {
-    if (process.env.ENABLE_MIDNIGHT_FLUSH === 'false') {
-        sysLog('[CRON] 2:00 AM IST reached, but ENABLE_MIDNIGHT_FLUSH is set to false. Skipping queue wipe and hard stop.');
-        return;
-    }
     sysLog('=== DAILY HARD CUTOFF: 2:00 AM IST REACHED ===');
     sysLog('Terminating active automation, closing browser, and clearing queues for the night.');
     const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });

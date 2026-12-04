@@ -30,7 +30,7 @@ The automation handles multi-tenant job applications across hundreds of candidat
 ---
 
 ### 2. Daily Schedule & Automation Lifecycle (IST)
-The engine operates on a strict schedule aligned with Indian Standard Time (IST / UTC+5:30):
+The engine operates on the days configured by `CRON_SCHEDULE` during a window aligned with Indian Standard Time (IST / UTC+5:30):
 
 - **10:00 AM IST — Client Status Polling Starts:**
   The background poller activates and queries the external Client Status API every 15 minutes. It discovers newly completed/onboarded clients who are ready for applications and prepares their initial job pipelines.
@@ -38,8 +38,8 @@ The engine operates on a strict schedule aligned with Indian Standard Time (IST 
   The primary scheduled run begins. It merges all qualified clients and fresh scraped jobs from the last 12 hours into active execution queues.
 - **Continuous 30-Minute Ingestion:**
   While automation is running, a background poller checks PostgreSQL every 30 minutes for newly scraped jobs matching active clients and adds them to backlogs. If queues are completely empty for 2 consecutive 30-minute cycles, the active run terminates automatically to conserve compute.
-- **11:59 PM IST — Hard Cutoff & System Reset:**
-  Regardless of running jobs or pending queues, a hard stop triggers at 11:59 PM IST. Any ongoing browser contexts are closed, memory and live queues are purged, and daily counters are reset for the next morning.
+- **2:00 AM IST — Hard Cutoff & System Reset:**
+  The operational window closes and the scheduled hard stop terminates ongoing automation, closes the browser, and clears live queues. Runs that pass midnight remain part of the same operational run.
 
 ---
 
@@ -74,7 +74,7 @@ The purge follows a 3-layer failproof sequence:
      VALUES ($1, 'purged')
      ON CONFLICT (applywizz_id) DO UPDATE SET status = 'purged';
      ```
-   - Because `trigger_client` holds this record until the 11:59 PM IST reset, container restarts on Railway will not reload or restart this client.
+   - Because `trigger_client` holds this record until the 2:00 AM IST hard stop, container restarts on Railway will not reload or restart this client.
 
 ---
 
