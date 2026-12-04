@@ -313,13 +313,6 @@ function isWithinOperatingHours(date = new Date()) {
     return minutes >= 1020 || minutes < 120;
 }
 
-function isWithinStatusPollerHours(date = new Date()) {
-    if (!isScheduledDay(date)) return false;
-    const minutes = getIstMinutes(date);
-    // 10:00 AM IST (600) to 11:00 PM IST (1380) strictly
-    return minutes >= 600 && minutes < 1380;
-}
-
 function cleanCompanyName(company) {
     if (!company) return '';
     return company
@@ -428,41 +421,6 @@ async function precheckZohoConnections(clientsArray, attempt = 1) {
 
     sysLog(`Zoho precheck finished processing ${uniqueClients.length} unique clients.`);
     return uniqueClients;
-}
-
-async function refreshDisconnectedZohoClients() {
-    try {
-        const disconnectedClients = [];
-        const checkedEmails = new Set();
-        for (const j of [...jobQueue, ...masterBacklog]) {
-            if (!j.zoho_connected && j.email_id && !checkedEmails.has(j.email_id)) {
-                checkedEmails.add(j.email_id);
-                disconnectedClients.push({ email_id: j.email_id, applywizz_id: j.applywizz_id });
-            }
-        }
-
-        if (disconnectedClients.length === 0) return;
-
-        sysLog(`[ZOHO-3HR] Re-checking Zoho status for ${disconnectedClients.length} currently disconnected client(s)...`);
-        const prechecked = await precheckZohoConnections(disconnectedClients);
-        let reconnectedCount = 0;
-
-        for (const c of prechecked) {
-            if (c.zoho_connected) {
-                reconnectedCount++;
-                for (const j of jobQueue) {
-                    if (j.applywizz_id === c.applywizz_id) j.zoho_connected = true;
-                }
-                for (const j of masterBacklog) {
-                    if (j.applywizz_id === c.applywizz_id) j.zoho_connected = true;
-                }
-                sysLog(`[ZOHO-3HR] Client ${c.applywizz_id} (${c.email_id}) is now CONNECTED in Zoho. Future jobs will poll Zoho.`);
-            }
-        }
-        sysLog(`[ZOHO-3HR] Re-check finished. ${reconnectedCount} client(s) updated to connected.`);
-    } catch (e) {
-        sysLog(`[ZOHO-3HR] Error refreshing disconnected clients: ${e.message}`);
-    }
 }
 
 async function fetchMessageDetails(email_id, accountId, msg) {
@@ -2771,13 +2729,6 @@ app.listen(PORT, '0.0.0.0', () => {
 // --- SERVER ENTRY POINT ---
 initializeDatabase().catch(e => console.error("DB Init Error:", e));
 
-// Start 3-hour periodic Zoho reconnection check for false clients (active only during 10 AM - 11 PM IST on scheduled days)
-setInterval(async () => {
-    if (!isWithinStatusPollerHours()) return;
-    sysLog('[ZOHO-3HR] Running 3-hour Zoho connection check for false clients...');
-    await refreshDisconnectedZohoClients();
-}, 3 * 60 * 60 * 1000);
-sysLog('Started 3-hour periodic Zoho reconnection checker.');
 // Schedule Daily Hard Stop at 2:00 AM IST (Asia/Kolkata)
 cron.schedule('0 2 * * *', async () => {
     if (process.env.ENABLE_MIDNIGHT_FLUSH === 'false') {
