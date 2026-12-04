@@ -13,6 +13,7 @@ The queue has a live `jobQueue` and `masterBacklog`. Fresh runs, scheduled merge
 - Created root `AGENTS.md` with verified commands, Railway notes, legacy-change rules, and Karpathy coding guidance. It is currently untracked.
 - Added queue deduplication and mail token-rejection tests, plus an HTTP login test. Extracted the login handler from `worker.js` to `lib/dashboardAuth.js` so it can be tested without worker startup. These changes are currently uncommitted. The last full run of `node --test tests/*.test.js` passed 15 tests; the HTTP test needs loopback-port permission in the sandbox.
 - Reviewed architecture and ranked the job queue lifecycle as the top deepening opportunity. A visual report was written to the OS temp directory on 2026-12-04; treat it as an ephemeral artifact.
+- Added intake characterization tests and connected all five intake paths to `lib/jobQueue.js`. Dispatch, cooldown expiry, completion, purge, blacklist, credential updates, and queue clearing now use its transitions. The last full suite run passed 42 tests. A separate code review found no confirmed behavior regression; its backlog-copy performance concern was fixed. The worker still stores the queue arrays and client flags between transitions; live database and browser behavior has not been exercised.
 
 ## Agreed direction
 

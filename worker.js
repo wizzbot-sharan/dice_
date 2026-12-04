@@ -6,9 +6,10 @@ const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
-const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
+const { buildExistingJobKeys, filterUnqueuedJobs } = require('./lib/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./lib/mailer');
 const { createLoginHandler } = require('./lib/dashboardAuth');
+const { createJobQueueState } = require('./lib/jobQueue');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -243,7 +244,9 @@ async function syncMasterBacklog() {
 }
 
 async function updateJobStatus(job, newStatus) {
-    job.status = newStatus;
+    const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+    queueState.setJobStatus(job.id, newStatus);
+    jobQueue = queueState.snapshot().live;
     await syncLiveQueue();
 }
 
@@ -832,42 +835,23 @@ async function runAutomation(job) {
             log(applywizz_id, `CRITICAL DB ERROR saving job result: ${dbSaveErr.message}`);
         }
 
-        // Dashboard Queue Replacement
-        const jobIndex = jobQueue.findIndex(j => j.id === job.id);
-        if (jobIndex !== -1) jobQueue.splice(jobIndex, 1);
+        const queueState = createJobQueueState({
+            live: jobQueue, backlog: masterBacklog,
+            successCounts: clientSuccessCounts, fatalLoginClients
+        });
+        const outcome = queueState.complete(job, {
+            reason: jobReason, fatalLoginError: !!job.fatalLoginError, isRunActive
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
-        if ((clientSuccessCounts[applywizz_id] || 0) >= 10) {
+        if (outcome.kind === 'capped') {
             log(applywizz_id, `Client reached 10 completed jobs! Dropping remaining backlog.`);
-            for (let i = masterBacklog.length - 1; i >= 0; i--) {
-                if (masterBacklog[i].applywizz_id === applywizz_id) {
-                    masterBacklog.splice(i, 1);
-                }
-            }
-        } else if (job.fatalLoginError) {
-            fatalLoginClients.add(applywizz_id);
+        } else if (outcome.kind === 'fatal') {
             log(applywizz_id, `Fatal Login Error detected! Dropping all remaining jobs for this client to save resources.`);
-            for (let i = masterBacklog.length - 1; i >= 0; i--) {
-                if (masterBacklog[i].applywizz_id === applywizz_id) {
-                    masterBacklog.splice(i, 1);
-                }
-            }
-        } else if (isRunActive) {
-            const nextJobIndex = masterBacklog.findIndex(j => j.applywizz_id === applywizz_id);
-            if (nextJobIndex !== -1) {
-                const nextJob = masterBacklog.splice(nextJobIndex, 1)[0];
-                const sched = computeNextJobSchedule(jobReason);
-
-                nextJob.status = sched.status;
-                nextJob.cooldown_until_ms = sched.cooldown_until_ms;
-                nextJob.cooldown_until = sched.cooldown_until;
-
-                jobQueue.push(nextJob);
-                if (sched.skipCooldown) {
-                    log(applywizz_id, `Next job pulled immediately as PENDING (skipped cooldown after no_apply_button).`);
-                } else {
-                    log(applywizz_id, `Next job pulled. On 20-30 min COOLDOWN until ${nextJob.cooldown_until}`);
-                }
-            }
+        } else if (outcome.kind === 'immediate') {
+            log(applywizz_id, `Next job pulled immediately as PENDING (skipped cooldown after no_apply_button).`);
+        } else if (outcome.kind === 'cooldown') {
+            log(applywizz_id, `Next job pulled. On 20-30 min COOLDOWN until ${outcome.nextJob.cooldown_until}`);
         }
 
         await syncLiveQueue();
@@ -938,18 +922,14 @@ async function checkQueue() {
         return;
     }
 
-    if (activeWorkers >= MAX_WORKERS) return;
-
-    const nextJob = jobQueue.find(j => j.status === 'PENDING' && !activeUsers.has(j.applywizz_id));
+    const queueState = createJobQueueState({
+        live: jobQueue, successCounts: clientSuccessCounts
+    });
+    const nextJob = queueState.nextDispatchable({
+        activeUsers, activeWorkers, maxWorkers: MAX_WORKERS
+    });
+    jobQueue = queueState.snapshot().live;
     if (!nextJob) return;
-
-    // Safeguard: Drop job immediately if client already reached 10 completed jobs
-    if ((clientSuccessCounts[nextJob.applywizz_id] || 0) >= 10) {
-        const idx = jobQueue.indexOf(nextJob);
-        if (idx !== -1) jobQueue.splice(idx, 1);
-        checkQueue();
-        return;
-    }
 
     // Ensure browser is launched if it was idle-closed
     if (!globalBrowser) {
@@ -973,20 +953,14 @@ function startCooldownEngine() {
             cooldownTimer = null;
             return;
         }
-        let changed = false;
-        const now = Date.now();
-
-        for (const job of jobQueue) {
-            if (job.status === 'COOLDOWN' && now >= job.cooldown_until_ms) {
-                job.status = 'PENDING';
-                job.cooldown_until = '';
-                job.cooldown_until_ms = 0;
-                changed = true;
-                log(job.applywizz_id, `Cooldown finished! Job is now PENDING.`);
-            }
+        const queueState = createJobQueueState({ live: jobQueue });
+        const expiredClients = queueState.expireCooldowns(Date.now());
+        jobQueue = queueState.snapshot().live;
+        for (const uid of expiredClients) {
+            log(uid, `Cooldown finished! Job is now PENDING.`);
         }
 
-        if (changed) {
+        if (expiredClients.length > 0) {
             await syncLiveQueue();
             checkQueue();
         }
@@ -1233,47 +1207,17 @@ async function pollAndIngestNewJobs() {
         const clientsToPrecheck = newJobs.map(r => ({ email_id: r.email_id, applywizz_id: r.applywizz_id }));
         const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
 
-        let maxId = Math.max(
-            0,
-            ...jobQueue.map(j => j.id || 0),
-            ...masterBacklog.map(j => j.id || 0)
-        );
-
-        for (const row of newJobs) {
-            const client = precheckedClients.find(c => c.applywizz_id === row.applywizz_id);
-            masterBacklog.push({
-                id: ++maxId,
-                applywizz_id: row.applywizz_id,
-                email_id: row.email_id,
-                password: row.custom_password || (clientCredentialsMap.get(row.applywizz_id)?.dice_password) || process.env.DICE_PASSWORD,
-                zoho_connected: client ? client.zoho_connected : false,
-                url: row.url,
-                job_name: row.job_name,
-                company: row.company,
-                status: 'PENDING',
-                cooldown_until: '',
-                cooldown_until_ms: 0
-            });
-        }
-
-        // Promote 1 job into jobQueue for any eligible client who currently has NO job in jobQueue
-        let promotedCount = 0;
-        const clientsInQueue = new Set(jobQueue.map(j => j.applywizz_id));
-        const uniqueBacklogUsers = [...new Set(masterBacklog.map(j => j.applywizz_id))];
-
-        for (const uid of uniqueBacklogUsers) {
-            if ((clientSuccessCounts[uid] || 0) >= 10) continue;
-            if (fatalLoginClients.has(uid)) continue;
-            if (clientsInQueue.has(uid)) continue;
-
-            const nextIdx = masterBacklog.findIndex(j => j.applywizz_id === uid);
-            if (nextIdx !== -1) {
-                const job = masterBacklog.splice(nextIdx, 1)[0];
-                jobQueue.push(job);
-                clientsInQueue.add(uid);
-                promotedCount++;
-            }
-        }
+        const queueState = createJobQueueState({
+            live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts,
+            fatalLoginClients, purgedClients: purgedClientsToday, blacklistedClients
+        });
+        const previousLiveCount = jobQueue.length;
+        queueState.ingest(newJobs, {
+            source: 'background', precheckedClients, credentials: clientCredentialsMap,
+            defaultPassword: process.env.DICE_PASSWORD
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
+        const promotedCount = jobQueue.length - previousLiveCount;
 
         if (promotedCount > 0) {
             sysLog(`[POLLER] Promoted ${promotedCount} jobs directly to live queue for idle clients.`);
@@ -1509,38 +1453,12 @@ async function startJobRun(isFresh = true) {
             clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
         }
 
-        let maxId = Math.max(0, ...jobQueue.map(j => j.id || 0), ...masterBacklog.map(j => j.id || 0));
-        for (const row of newJobs) {
-            const todayCount = todayCountsMap.get(row.applywizz_id) || 0;
-            if (todayCount >= 10) continue;
-
-            const client = precheckedClients.find(c => c.applywizz_id === row.applywizz_id);
-            masterBacklog.push({
-                id: ++maxId,
-                applywizz_id: row.applywizz_id,
-                email_id: row.email_id,
-                password: row.custom_password || (clientCredentialsMap.get(row.applywizz_id)?.dice_password) || process.env.DICE_PASSWORD,
-                zoho_connected: client ? client.zoho_connected : false,
-                url: row.url,
-                job_name: row.job_name,
-                company: row.company,
-                status: 'PENDING',
-                cooldown_until: '',
-                cooldown_until_ms: 0
-            });
-        }
-
-        // Promote exactly 1 job per remaining client who has 0 jobs in jobQueue
-        const uniqueRemainingUsers = [...new Set(newJobs.map(j => j.applywizz_id))];
-        for (const uid of uniqueRemainingUsers) {
-            const hasInQueue = jobQueue.some(j => j.applywizz_id === uid);
-            if (!hasInQueue) {
-                const nextIdx = masterBacklog.findIndex(j => j.applywizz_id === uid);
-                if (nextIdx !== -1) {
-                    jobQueue.push(masterBacklog.splice(nextIdx, 1)[0]);
-                }
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        queueState.ingest(newJobs, {
+            source: 'merge', todayCounts: todayCountsMap, precheckedClients,
+            credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         await syncMasterBacklog();
         await syncLiveQueue();
@@ -1612,36 +1530,12 @@ async function startJobRun(isFresh = true) {
     }
     sysLog(`Fetched today completed counts for ${todayCountsMap.size} clients in 1 batch query.`);
 
-    let jobIdCounter = 1;
-    for (const row of rawJobs) {
-        const todayCount = todayCountsMap.get(row.applywizz_id) || 0;
-        if (todayCount >= 10) continue;
-
-        const client = precheckedClients.find(c => c.applywizz_id === row.applywizz_id);
-        masterBacklog.push({
-            id: jobIdCounter++,
-            applywizz_id: row.applywizz_id,
-            email_id: row.email_id,
-            password: row.custom_password || (clientCredentialsMap.get(row.applywizz_id)?.dice_password) || process.env.DICE_PASSWORD,
-            zoho_connected: client ? client.zoho_connected : false,
-            url: row.url,
-            job_name: row.job_name,
-            company: row.company,
-            status: 'PENDING',
-            cooldown_until: '',
-            cooldown_until_ms: 0
-        });
-    }
-
-    // 3. Initialize the Dashboard (Exactly 1 job per unique user)
-    const uniqueUsers = [...new Set(masterBacklog.map(j => j.applywizz_id))];
-    for (const uid of uniqueUsers) {
-        const nextIdx = masterBacklog.findIndex(j => j.applywizz_id === uid);
-        if (nextIdx !== -1) {
-            const job = masterBacklog.splice(nextIdx, 1)[0];
-            jobQueue.push(job);
-        }
-    }
+    const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+    queueState.ingest(rawJobs, {
+        source: 'fresh', todayCounts: todayCountsMap, precheckedClients,
+        credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
+    });
+    ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
     await syncMasterBacklog();
     await syncLiveQueue();
@@ -1745,30 +1639,15 @@ async function pollClientStatusApi() {
             const prechecked = await precheckZohoConnections([{ email_id: jobsToQueue[0].email_id, applywizz_id: uid }]);
             const zohoConn = prechecked[0]?.zoho_connected || false;
 
-            let maxId = Math.max(0, ...jobQueue.map(j => j.id || 0), ...masterBacklog.map(j => j.id || 0));
-            for (const j of jobsToQueue) {
-                masterBacklog.push({
-                    id: ++maxId,
-                    applywizz_id: uid,
-                    email_id: j.email_id,
-                    password: j.custom_password || (clientCredentialsMap.get(uid)?.dice_password) || process.env.DICE_PASSWORD,
-                    zoho_connected: zohoConn,
-                    url: j.url,
-                    job_name: j.job_name,
-                    company: j.company,
-                    status: 'PENDING',
-                    cooldown_until: '',
-                    cooldown_until_ms: 0
-                });
-            }
-
-            const hasInQueue = jobQueue.some(j => j.applywizz_id === uid);
-            if (!hasInQueue) {
-                const nextIdx = masterBacklog.findIndex(j => j.applywizz_id === uid);
-                if (nextIdx !== -1) {
-                    jobQueue.push(masterBacklog.splice(nextIdx, 1)[0]);
-                }
-            }
+            const queueState = createJobQueueState({
+                live: jobQueue, backlog: masterBacklog, blacklistedClients
+            });
+            queueState.ingest(jobsToQueue, {
+                source: 'status', clientId: uid, todayCount,
+                precheckedClients: [{ applywizz_id: uid, zoho_connected: zohoConn }],
+                credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
+            });
+            ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
             newlyAddedJobsCount += jobsToQueue.length;
         }
@@ -2325,8 +2204,9 @@ app.get('/api/errors', async (req, res) => {
 app.post('/api/purge-queue', async (req, res) => {
     try {
         const deletedCount = masterBacklog.length + jobQueue.length;
-        masterBacklog.length = 0;
-        jobQueue.length = 0;
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        queueState.clear();
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
         if (backlogPollerInterval) {
             clearInterval(backlogPollerInterval);
             backlogPollerInterval = null;
@@ -2350,26 +2230,9 @@ app.post('/api/purge-client', async (req, res) => {
         // 1. Mark in memory immediately
         purgedClientsToday.add(applywizz_id);
 
-        let clearedRamBacklog = 0;
-        let clearedRamQueue = 0;
-
-        // 2. Purge from RAM masterBacklog
-        for (let i = masterBacklog.length - 1; i >= 0; i--) {
-            if (masterBacklog[i].applywizz_id === applywizz_id) {
-                masterBacklog.splice(i, 1);
-                clearedRamBacklog++;
-            }
-        }
-
-        // 3. Purge from RAM jobQueue (only PENDING or COOLDOWN, leave PROCESSING to finish gracefully)
-        for (let i = jobQueue.length - 1; i >= 0; i--) {
-            if (jobQueue[i].applywizz_id === applywizz_id) {
-                if (jobQueue[i].status !== 'PROCESSING') {
-                    jobQueue.splice(i, 1);
-                    clearedRamQueue++;
-                }
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        const { clearedBacklog: clearedRamBacklog, clearedQueue: clearedRamQueue } = queueState.purgeClient(applywizz_id);
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         // 4. Purge from PostgreSQL Database tables
         await queryDB('DELETE FROM dicev2_master_backlog WHERE applywizz_id = $1', [applywizz_id]);
@@ -2441,22 +2304,9 @@ app.post('/api/blacklisted-clients', async (req, res) => {
         blacklistedClients.add(applywizz_id);
 
         // 3. Clear from active RAM queues (pending or cooldown)
-        let clearedRamBacklog = 0;
-        let clearedRamQueue = 0;
-        for (let i = masterBacklog.length - 1; i >= 0; i--) {
-            if (masterBacklog[i].applywizz_id === applywizz_id) {
-                masterBacklog.splice(i, 1);
-                clearedRamBacklog++;
-            }
-        }
-        for (let i = jobQueue.length - 1; i >= 0; i--) {
-            if (jobQueue[i].applywizz_id === applywizz_id) {
-                if (jobQueue[i].status !== 'PROCESSING') {
-                    jobQueue.splice(i, 1);
-                    clearedRamQueue++;
-                }
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog, blacklistedClients });
+        const { clearedBacklog: clearedRamBacklog, clearedQueue: clearedRamQueue } = queueState.blacklistClient(applywizz_id);
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         // 4. Delete from active queue database tables
         await queryDB('DELETE FROM dicev2_master_backlog WHERE applywizz_id = $1', [applywizz_id]);
@@ -2559,25 +2409,12 @@ app.post('/api/client-credentials', async (req, res) => {
         }
 
         // 5. Update active RAM queues (jobQueue and masterBacklog)
-        let updatedCount = 0;
         const effectivePassword = cleanPassword || process.env.DICE_PASSWORD;
-
-        for (const job of jobQueue) {
-            if (job.applywizz_id === applywizz_id) {
-                job.email_id = cleanEmail;
-                job.password = effectivePassword;
-                job.zoho_connected = isZohoConnected;
-                updatedCount++;
-            }
-        }
-        for (const job of masterBacklog) {
-            if (job.applywizz_id === applywizz_id) {
-                job.email_id = cleanEmail;
-                job.password = effectivePassword;
-                job.zoho_connected = isZohoConnected;
-                updatedCount++;
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        const updatedCount = queueState.updateClientCredentials(applywizz_id, {
+            email_id: cleanEmail, password: effectivePassword, zoho_connected: isZohoConnected
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         if (updatedCount > 0) {
             await syncLiveQueue();
@@ -2644,20 +2481,12 @@ app.delete('/api/client-credentials/:applywizz_id', async (req, res) => {
         }
 
         // 6. Reset RAM jobs back to default
-        for (const job of jobQueue) {
-            if (job.applywizz_id === applywizz_id) {
-                job.email_id = defaultEmail;
-                job.password = process.env.DICE_PASSWORD;
-                job.zoho_connected = isZohoConnected;
-            }
-        }
-        for (const job of masterBacklog) {
-            if (job.applywizz_id === applywizz_id) {
-                job.email_id = defaultEmail;
-                job.password = process.env.DICE_PASSWORD;
-                job.zoho_connected = isZohoConnected;
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        queueState.updateClientCredentials(applywizz_id, {
+            email_id: defaultEmail, password: process.env.DICE_PASSWORD,
+            zoho_connected: isZohoConnected
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
         await syncLiveQueue();
         await syncMasterBacklog();
 
@@ -2751,31 +2580,13 @@ app.post('/api/run-client', async (req, res) => {
         const prechecked = await precheckZohoConnections([{ email_id: freshJobs[0].email_id, applywizz_id }]);
         const zohoConn = prechecked[0]?.zoho_connected || false;
 
-        let maxId = Math.max(0, ...jobQueue.map(j => j.id || 0), ...masterBacklog.map(j => j.id || 0));
-        for (const j of freshJobs) {
-            masterBacklog.push({
-                id: ++maxId,
-                applywizz_id,
-                email_id: j.email_id,
-                password: j.custom_password || (clientCredentialsMap.get(applywizz_id)?.dice_password) || process.env.DICE_PASSWORD,
-                zoho_connected: zohoConn,
-                url: j.url,
-                job_name: j.job_name,
-                company: j.company,
-                status: 'PENDING',
-                cooldown_until: '',
-                cooldown_until_ms: 0
-            });
-        }
-
-        // Promote 1 job to live queue if client currently has none
-        const hasInQueue = jobQueue.some(j => j.applywizz_id === applywizz_id);
-        if (!hasInQueue) {
-            const nextIdx = masterBacklog.findIndex(j => j.applywizz_id === applywizz_id);
-            if (nextIdx !== -1) {
-                jobQueue.push(masterBacklog.splice(nextIdx, 1)[0]);
-            }
-        }
+        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        queueState.ingest(freshJobs, {
+            source: 'manual', clientId: applywizz_id, todayCount, extendCap: !!extend_cap,
+            precheckedClients: [{ applywizz_id, zoho_connected: zohoConn }],
+            credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
+        });
+        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         await syncMasterBacklog();
         await syncLiveQueue();
@@ -3185,8 +2996,9 @@ cron.schedule('0 2 * * *', async () => {
     }
     sysLog('=== DAILY HARD CUTOFF: 2:00 AM IST REACHED ===');
     sysLog('Terminating active automation, closing browser, and clearing queues for the night.');
-    jobQueue = [];
-    masterBacklog = [];
+    const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+    queueState.clear();
+    ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
     await syncLiveQueue();
     await syncMasterBacklog();
     await terminateJobRun('Daily 2:00 AM IST Hard Stop.');
