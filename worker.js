@@ -12,6 +12,8 @@ const { createLoginHandler } = require('./lib/dashboardAuth');
 const { createJobQueueState } = require('./lib/jobQueue');
 const { createApplicationsRouter } = require('./lib/applicationsApi');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
+const { buildFreshJobsQuery } = require('./src/automation/jobSource');
+const { nextPollScope } = require('./src/automation/pollScope');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -112,6 +114,7 @@ let isBrowserIdleClosed = false;
 const BROWSER_RESTART_LIMIT = 50;
 let cooldownTimer = null;
 let backlogPollerInterval = null;
+let newJobPollClientId = null;
 let consecutiveEmptyPolls = 0;
 let fatalLoginClients = new Set();
 let isRunActive = false;
@@ -991,26 +994,19 @@ async function terminateJobRun(reason) {
     });
 }
 
-async function pollAndIngestNewJobs() {
+function startBackgroundJobPoller() {
+    if (backlogPollerInterval) clearInterval(backlogPollerInterval);
+    const clientId = newJobPollClientId;
+    backlogPollerInterval = setInterval(() => pollAndIngestNewJobs(clientId), 30 * 60 * 1000);
+}
+
+async function pollAndIngestNewJobs(clientId = null) {
     if (!isRunActive || !isWithinOperatingHours()) return;
     try {
         sysLog('[POLLER] Running 30-minute background check for newly scraped jobs...');
 
-        const freshJobs = await queryDB(`
-            SELECT d.url, d.applywizz_id, d.title as job_name, d.company,
-                   COALESCE(cred.selected_email, c.company_email) as email_id,
-                   cred.dice_password as custom_password
-            FROM dice_scraped_jobs d
-            JOIN clients_additional_info c ON d.applywizz_id = c.applywizz_id
-            LEFT JOIN dicev2_client_credentials cred ON d.applywizz_id = cred.applywizz_id
-            WHERE d.scraped_at > NOW() - INTERVAL '24 hours'
-              AND d.applywizz_id NOT IN (SELECT applywizz_id FROM trigger_client WHERE status = 'purged')
-              AND d.applywizz_id NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)
-              AND NOT EXISTS (
-                  SELECT 1 FROM dicev2_applied_jobs a 
-                  WHERE a.url = d.url AND a.applywizz_id = d.applywizz_id
-              );
-        `);
+        const freshJobsQuery = buildFreshJobsQuery(clientId);
+        const freshJobs = await queryDB(freshJobsQuery.sql, freshJobsQuery.params);
 
         const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
 
@@ -1252,6 +1248,8 @@ async function startJobRun(isFresh = true) {
     const isAlreadyRunning = isRunActive || jobQueue.length > 0 || masterBacklog.length > 0;
 
     if (isAlreadyRunning) {
+        newJobPollClientId = nextPollScope(newJobPollClientId, 'scheduled-merge');
+        if (backlogPollerInterval) startBackgroundJobPoller();
         sysLog('=== SCHEDULED CRON FIRED (MERGE MODE) ===');
         sysLog('Automation is currently active with early triggered clients. Merging remaining clients...');
 
@@ -1317,13 +1315,13 @@ async function startJobRun(isFresh = true) {
 
     sysLog('=== STARTING SCHEDULED JOB RUN (FRESH MODE) ===');
     isRunActive = true;
+    newJobPollClientId = nextPollScope(newJobPollClientId, 'scheduled-start');
     consecutiveEmptyPolls = 0;
     fatalLoginClients.clear();
     isBrowserIdleClosed = false;
 
     // Start 30-minute background backlog scraper poller
-    if (backlogPollerInterval) clearInterval(backlogPollerInterval);
-    backlogPollerInterval = setInterval(pollAndIngestNewJobs, 30 * 60 * 1000);
+    startBackgroundJobPoller();
     sysLog('Started 30-minute background backlog scraper poller.');
 
     if (!process.env.DATABASE_URL) {
@@ -2319,6 +2317,9 @@ app.post('/api/run-client', async (req, res) => {
         await getOrCreateDailyRun();
 
         // Wake up automation engine if idle
+        if (!isRunActive) {
+            newJobPollClientId = nextPollScope(newJobPollClientId, 'manual-start', applywizz_id);
+        }
         isRunActive = true;
         isBrowserIdleClosed = false;
         consecutiveEmptyPolls = 0;
@@ -2330,7 +2331,7 @@ app.post('/api/run-client', async (req, res) => {
         }
 
         if (!cooldownTimer) startCooldownEngine();
-        if (!backlogPollerInterval) backlogPollerInterval = setInterval(pollAndIngestNewJobs, 30 * 60 * 1000);
+        startBackgroundJobPoller();
 
         checkQueue();
 
