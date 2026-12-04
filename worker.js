@@ -8,6 +8,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs, computeNextJobSchedule } = require('./lib/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./lib/mailer');
+const { createLoginHandler } = require('./lib/dashboardAuth');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1810,22 +1811,7 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-app.post('/api/auth/login', async (req, res) => {
-    try {
-        const { username, password } = req.body || {};
-        const expectedUser = (process.env.DASHBOARD_USERNAME || 'admin').trim();
-        const expectedPass = (process.env.DASHBOARD_PASSWORD || 'applywizz2026').trim();
-        const inputUser = (username ? String(username) : '').trim();
-        const inputPass = (password ? String(password) : '').trim();
-
-        if (inputUser === expectedUser && inputPass === expectedPass) {
-            return res.json({ success: true, token: 'applywizz-session-token' });
-        }
-        return res.status(401).json({ error: 'Invalid username or password' });
-    } catch (e) {
-        res.status(500).json({ error: e.message });
-    }
-});
+app.post('/api/auth/login', createLoginHandler());
 
 const TZ_MAP = {
     IST: 'Asia/Kolkata',

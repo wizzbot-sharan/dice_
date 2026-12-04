@@ -131,6 +131,25 @@ test('sendGraphMail returns sent=false on Graph API HTTP error without throwing'
     assert.ok(res.reason.includes('403'));
 });
 
+test('sendGraphMail reports token rejection without attempting mail delivery', async () => {
+    const requests = [];
+    const result = await sendGraphMail({
+        subject: 'Run started', content: 'Ready',
+        config: {
+            AZURE_TENANT_ID: 'tenant', AZURE_CLIENT_ID: 'client',
+            AZURE_CLIENT_SECRET: 'secret', MAIL_SENDER: 'sender@example.test',
+            MAIL_RECEIVERS: 'recipient@example.test'
+        },
+        fetchFn: async (url) => {
+            requests.push(url);
+            return { ok: false, status: 401, text: async () => 'unauthorized' };
+        }
+    });
+    assert.equal(result.sent, false);
+    assert.match(result.reason, /token_http_401/);
+    assert.equal(requests.length, 1);
+});
+
 test('claimActiveRunId claims runId atomically once across concurrent callers', async () => {
     let activeRunId = 'RUN-2026-12-01';
     const claim = () => claimActiveRunId(() => activeRunId, () => { activeRunId = null; });

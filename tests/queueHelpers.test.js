@@ -67,3 +67,13 @@ test('computeNextJobSchedule applies 20-30 min cooldown for Completed and other 
     assert.equal(maxSched.status, 'COOLDOWN');
     assert.equal(maxSched.delayMs, 30 * 60 * 1000);
 });
+
+test('queue intake retains a shared URL for another client while rejecting repeated backlog jobs', () => {
+    const existing = buildExistingJobKeys([], [{ applywizz_id: 'A', url: 'https://dice.com/job/1' }]);
+    const accepted = filterUnqueuedJobs([
+        { applywizz_id: 'A', url: 'https://dice.com/job/1' },
+        { applywizz_id: 'B', url: 'https://dice.com/job/1' },
+        { applywizz_id: 'B', url: 'https://dice.com/job/1' }
+    ], existing);
+    assert.deepEqual(accepted, [{ applywizz_id: 'B', url: 'https://dice.com/job/1' }]);
+});
