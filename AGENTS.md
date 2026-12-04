@@ -26,7 +26,7 @@ Before coding, state assumptions and the observable success criterion; surface u
 
 ## Railway and Configuration
 
-`Dockerfile` installs and builds the dashboard in a Node 20 stage, installs backend packages in a Playwright image, copies the build to `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `AZURE_DATABASE_URL`, `CRON_SCHEDULE`, `ENABLE_MIDNIGHT_FLUSH`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. Check the relevant code path to determine which optional integration needs which names.
+`Dockerfile` installs and builds the dashboard in a Node 20 stage, installs backend packages in a Playwright image, copies the build to `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `ENABLE_MIDNIGHT_FLUSH`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. Check the relevant code path to determine which optional integration needs which names.
 
 ## Known Problem Areas
 
