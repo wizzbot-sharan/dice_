@@ -164,8 +164,9 @@ cd ..
 cd dashboard
 npm run build
 cd ..
+cp -R dashboard/dist/. public/
 ```
-*This compiles the React dashboard into the `public/` directory served by Express.*
+*Vite builds the React dashboard into `dashboard/dist/`. Copying those files into root `public/` updates the dashboard served by Express. Docker performs this copy during its image build.*
 
 #### 3. Install Playwright Browsers
 ```bash
