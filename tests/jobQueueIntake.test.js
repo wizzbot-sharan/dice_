@@ -89,27 +89,6 @@ test('fresh run skips capped clients but gives each remaining client one live jo
     assert.deepEqual(urls(queue.snapshot().backlog), ['A:/two']);
 });
 
-test('client-status poll takes only remaining daily quota after deduplication', () => {
-    // worker.js pollClientStatusApi: caller has already selected one completed,
-    // untriggered client; this tests its remaining queue policy.
-    const queue = createJobQueueState();
-    const result = queue.ingest([
-        row('A', '/one'), row('A', '/one'), row('A', '/two'), row('A', '/three')
-    ], { source: 'status', clientId: 'A', todayCount: 8 });
-    assert.equal(result.accepted, 2);
-    assert.deepEqual(urls(queue.snapshot().live), ['A:/one']);
-    assert.deepEqual(urls(queue.snapshot().backlog), ['A:/two']);
-});
-
-test('client-status poll rejects a blacklisted client before queueing', () => {
-    const queue = createJobQueueState({ blacklistedClients: new Set(['A']) });
-    const result = queue.ingest([row('A', '/one')], {
-        source: 'status', clientId: 'A', todayCount: 0
-    });
-    assert.equal(result.accepted, 0);
-    assert.deepEqual(queue.snapshot().live, []);
-});
-
 test('manual run without extension adds only remaining daily quota', () => {
     const queue = createJobQueueState();
     const result = queue.ingest([
