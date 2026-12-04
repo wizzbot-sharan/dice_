@@ -2,7 +2,7 @@
 
 ## Overview and Architecture
 
-This is a Node.js 20 service for Dice job automation, deployed with Docker on Railway. `worker.js` is the 3,282-line entry point for Express routes, PostgreSQL access, cron scheduling, queue processing, and Playwright browser work. `lib/` holds extracted queue and Microsoft Graph mail helpers; `tests/` tests those helpers. `dashboard/src/` contains the React UI; `dashboard/public/` contains source assets. Vite builds into root `public/`, which Express serves. `scripts/` contains screenshot maintenance utilities; `docs/superpowers/plans/` contains implementation plans. The service also integrates with an Azure PostgreSQL source, AWS S3, a Zoho reader service, and Microsoft Graph mail.
+This is a Node.js 20 service for Dice job automation, deployed with Docker on Railway. `worker.js` is the 3,282-line entry point for Express routes, PostgreSQL access, cron scheduling, queue processing, and Playwright browser work. `lib/` holds extracted queue and Microsoft Graph mail helpers; `tests/` tests those helpers. `dashboard/src/` contains the React UI; `dashboard/public/` contains source assets. Vite builds into root `public/`, which Express serves. `scripts/` contains screenshot maintenance utilities; `docs/superpowers/plans/` contains implementation plans. The service also integrates with AWS S3, a Zoho reader service, and Microsoft Graph mail.
 
 ## Commands
 
