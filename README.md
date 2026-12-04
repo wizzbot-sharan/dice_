@@ -74,7 +74,7 @@ The purge follows a 3-layer failproof sequence:
      VALUES ($1, 'purged')
      ON CONFLICT (applywizz_id) DO UPDATE SET status = 'purged';
      ```
-   - Because `trigger_client` holds this record until the 2:00 AM IST hard stop, container restarts on Railway will not reload or restart this client.
+   - Startup reloads rows with `status = 'purged'` into the exclusion set, so this record prevents Railway restarts from re-queuing the client.
 
 ---
 

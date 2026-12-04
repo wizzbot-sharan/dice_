@@ -17,7 +17,7 @@ test('operating window opens at 5 PM and closes at 2 AM IST', () => {
     assert.equal(isWithinOperatingHours(istDate(2026, 11, 30, 16, 59), scheduledDay), false);
     assert.equal(isWithinOperatingHours(istDate(2026, 11, 30, 17), scheduledDay), true);
     assert.equal(isWithinOperatingHours(istDate(2026, 12, 1, 1, 59), scheduledDay), true);
-    assert.equal(isWithinOperatingHours(istDate(2026, 12, 1, 2), scheduledDay), false);
+    assert.equal(isWithinOperatingHours(istDate(2026, 12, 1, 2), '0 0 * * *'), false);
 });
 
 test('cycle date remains the run start date across midnight IST', () => {
@@ -32,7 +32,7 @@ test('ENABLE_MIDNIGHT_FLUSH=false does not extend the operating window', () => {
     const original = process.env.ENABLE_MIDNIGHT_FLUSH;
     process.env.ENABLE_MIDNIGHT_FLUSH = 'false';
     try {
-        assert.equal(isWithinOperatingHours(istDate(2026, 12, 1, 2), '0 0 * * 1'), false);
+        assert.equal(isWithinOperatingHours(istDate(2026, 12, 1, 2), '0 0 * * *'), false);
     } finally {
         if (original === undefined) delete process.env.ENABLE_MIDNIGHT_FLUSH;
         else process.env.ENABLE_MIDNIGHT_FLUSH = original;
