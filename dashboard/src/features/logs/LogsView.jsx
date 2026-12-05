@@ -5,7 +5,6 @@ export default function LogsView({ logs, filteredLogs, error, logFilter, onFilte
   return (
     <>
               {/* SECTION 3: LIVE LOGS VIEW */}
-              {activeSection === 'logs' && (
                 <div className="bg-[#000000] border border-zinc-800 rounded-2xl shadow-xl overflow-hidden flex flex-col h-[650px]">
                   <div className="px-6 py-4 border-b border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#000000]">
                     <div className="flex items-center gap-3">
@@ -69,7 +68,6 @@ export default function LogsView({ logs, filteredLogs, error, logFilter, onFilte
                     <div ref={logsEndRef} />
                   </div>
                 </div>
-              )}
       {error && <div role="alert" className="mt-3 rounded-lg border border-rose-800/60 bg-rose-950/40 px-4 py-2 text-xs text-rose-300">{error}</div>}
     </>
   );

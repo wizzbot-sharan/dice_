@@ -1,13 +1,12 @@
 import { Ban, ChevronDown, ChevronRight, Eye, EyeOff, Lock, Play, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 
 export default function ClientTable({ clients, loading, onRun, onPurge, onOpen, onBlacklist, onCredential, state }) {
-  const { actionInProgress, activeSection, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode } = state;
+  const { actionInProgress, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode } = state;
   const stats = { clients };
   const loadingStats = loading;
 
   return (
     <>
-              {activeSection === 'all-stats' && (
                 <div className="space-y-6">
                   <div className="bg-[#000000] border border-zinc-800 rounded-2xl shadow-xl overflow-hidden flex flex-col">
                   <div className="px-6 py-4 border-b border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#000000]">
@@ -477,7 +476,6 @@ export default function ClientTable({ clients, loading, onRun, onPurge, onOpen, 
                   </div>
                 </div>
               </div>
-            )}
     </>
   );
 }

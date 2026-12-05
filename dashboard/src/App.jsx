@@ -42,7 +42,7 @@ import {
   Globe,
   Archive
 } from 'lucide-react';
-import GraphsModal from './components/GraphsModal.jsx';
+import GraphsModal from './features/analytics/GraphsModal.jsx';
 import StatsCards from './features/overview/StatsCards.jsx';
 import ClientTable from './features/clients/ClientTable.jsx';
 import ErrorsView from './features/errors/ErrorsView.jsx';
@@ -250,7 +250,7 @@ function App() {
         return;
       }
 
-      const res = await fetch('/api/client-credentials', {
+      const data = await requestJson('/api/client-credentials', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -261,8 +261,7 @@ function App() {
         })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to update credentials.');
       }
 
@@ -300,11 +299,10 @@ function App() {
     setIsSavingCreds(true);
     setSaveCredsError('');
     try {
-      const res = await fetch(`/api/client-credentials/${client.applywizz_id}`, {
+      const data = await requestJson(`/api/client-credentials/${client.applywizz_id}`, {
         method: 'DELETE'
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to reset credentials.');
       }
 
@@ -360,20 +358,19 @@ function App() {
     setLoginError('');
     setIsLoggingIn(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const data = await requestJson('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: loginUser, password: loginPass })
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      if (data.success) {
         localStorage.setItem('applywizz_auth', 'true');
         setIsAuthenticated(true);
       } else {
         setLoginError(data.error || 'Invalid credentials');
       }
     } catch (err) {
-      setLoginError('Server unreachable. Please check network.');
+      setLoginError(err.status ? err.message : 'Server unreachable. Please check network.');
     }
     setIsLoggingIn(false);
   };
@@ -517,8 +514,7 @@ function App() {
   const fetchBlacklistedClients = async () => {
     setLoadingBlacklist(true);
     try {
-      const res = await fetch('/api/blacklisted-clients');
-      const data = await res.json();
+      const data = await requestJson('/api/blacklisted-clients');
       setBlacklistedList(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error('Error fetching blacklisted clients:', err);
@@ -565,8 +561,7 @@ function App() {
       url += `&from=${fromDate}&to=${toDate} 23:59:59`;
     }
     try {
-      const res = await fetch(url);
-      const data = await res.json();
+      const data = await requestJson(url);
       setClientJobs(Array.isArray(data) ? data : []);
     } catch (e) {
       console.error('Error loading client jobs:', e);
@@ -578,13 +573,12 @@ function App() {
     if (!clientToPurge) return;
     setIsPurgingClient(true);
     try {
-      const res = await fetch('/api/purge-client', {
+      const data = await requestJson('/api/purge-client', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ applywizz_id: clientToPurge.applywizz_id })
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      if (data.success) {
         setPurgeToast({
           type: 'success',
           message: `Purged ${clientToPurge.applywizz_id}: ${data.total_cleared} job(s) removed (${data.cleared_backlog} backlog, ${data.cleared_queue} queued).`
@@ -617,13 +611,20 @@ function App() {
     setRunningClients(prev => ({ ...prev, [applywizz_id]: true }));
     setClientToExtendRun(null);
     try {
-      const res = await fetch('/api/run-client', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ applywizz_id, extend_cap: extendCap })
-      });
-      const data = await res.json();
-      const result = classifyRunClientResponse(res.status, data);
+      let data;
+      let status = 200;
+      try {
+        data = await requestJson('/api/run-client', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ applywizz_id, extend_cap: extendCap })
+        });
+      } catch (error) {
+        if (!error.status) throw error;
+        status = error.status;
+        data = error.data;
+      }
+      const result = classifyRunClientResponse(status, data);
       if (result.kind === 'confirm-cap') {
         setClientToExtendRun({ ...client, completed_count: result.completedCount });
       } else if (result.kind === 'success') {
@@ -655,13 +656,12 @@ function App() {
     }
     setActionInProgress(prev => ({ ...prev, [applywizzId]: true }));
     try {
-      const res = await fetch('/api/blacklisted-clients', {
+      const data = await requestJson('/api/blacklisted-clients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ applywizz_id: applywizzId })
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      if (data.success) {
         setPurgeToast({
           type: 'success',
           message: `Client ${applywizzId} blacklisted and moved to Blacklisted Clients list.`
@@ -688,11 +688,10 @@ function App() {
   const handleRestoreClient = async (applywizzId) => {
     setActionInProgress(prev => ({ ...prev, [applywizzId]: true }));
     try {
-      const res = await fetch(`/api/blacklisted-clients/${encodeURIComponent(applywizzId)}`, {
+      const data = await requestJson(`/api/blacklisted-clients/${encodeURIComponent(applywizzId)}`, {
         method: 'DELETE'
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      if (data.success) {
         setPurgeToast({
           type: 'success',
           message: `Client ${applywizzId} restored! Added back to active client list.`
@@ -721,15 +720,11 @@ function App() {
     if (!window.confirm("Sync all active clients from the API?")) return;
     setIsSyncing(true);
     try {
-      const res = await fetch('/api/sync-clients', { method: 'POST' });
-      if (res.ok) {
-        alert('Client Sync initiated! Watch the Live Logs for progress.');
-        fetchStats();
-      } else {
-        alert('Failed to initiate client sync.');
-      }
+      await requestJson('/api/sync-clients', { method: 'POST' });
+      alert('Client Sync initiated! Watch the Live Logs for progress.');
+      fetchStats();
     } catch (e) {
-      alert('Network error during client sync.');
+      alert(e.message || 'Network error during client sync.');
     }
     setIsSyncing(false);
   };
@@ -737,22 +732,17 @@ function App() {
   const purgeQueue = async () => {
     if (!window.confirm("PURGE QUEUE: Instantly clear all active and pending jobs from memory?")) return;
     try {
-      const res = await fetch('/api/purge-queue', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) alert(`Error: ${data.error}`);
-      else {
-        alert(`Success: ${data.message} (${data.cleared} items cleared)`);
-        fetchStats();
-      }
+      const data = await requestJson('/api/purge-queue', { method: 'POST' });
+      alert(`Success: ${data.message} (${data.cleared} items cleared)`);
+      fetchStats();
     } catch (err) {
-      alert('Network error while purging queue.');
+      alert(err.message || 'Network error while purging queue.');
     }
   };
 
   const archiveOldJobs = async () => {
     try {
-      const sumRes = await fetch('/api/archive-summary');
-      const sumData = await sumRes.json();
+      const sumData = await requestJson('/api/archive-summary');
       const count = sumData.countOlderThan24h || 0;
 
       if (count === 0) {
@@ -764,17 +754,11 @@ function App() {
       if (!window.confirm(confirmMsg)) return;
 
       setIsArchiving(true);
-      const res = await fetch('/api/archive-scraped-jobs', { method: 'POST' });
-      const data = await res.json();
-
-      if (res.ok) {
-        alert(`Archive Complete!\n\nSuccessfully moved ${data.archived_count?.toLocaleString() || count} jobs to dice_archived_jobs in ${data.duration_seconds || 'a few'}s.`);
-        fetchStats();
-      } else {
-        alert(`Archive Failed: ${data.error || 'Server error occurred.'}`);
-      }
+      const data = await requestJson('/api/archive-scraped-jobs', { method: 'POST' });
+      alert(`Archive Complete!\n\nSuccessfully moved ${data.archived_count?.toLocaleString() || count} jobs to dice_archived_jobs in ${data.duration_seconds || 'a few'}s.`);
+      fetchStats();
     } catch (err) {
-      alert(`Network error during archive: ${err.message}`);
+      alert(`Archive failed: ${err.message}`);
     } finally {
       setIsArchiving(false);
     }
@@ -789,20 +773,15 @@ function App() {
 
     setIsTriggering(true);
     try {
-      const res = await fetch('/api/trigger', {
+      await requestJson('/api/trigger', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: action })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(`Error: ${data.error}`);
-      } else {
-        alert(`Automation started (${action.toUpperCase()})! Check Live Logs.`);
-        fetchStats();
-      }
+      alert(`Automation started (${action.toUpperCase()})! Check Live Logs.`);
+      fetchStats();
     } catch (e) {
-      alert('Failed to trigger automation.');
+      alert(e.message || 'Failed to trigger automation.');
     }
     setIsTriggering(false);
   };
@@ -1340,7 +1319,7 @@ function App() {
         <main className="w-full flex-1">
 
           {/* SECTION 1: ALL STATS (DEFAULT VIEW - CLIENT LIST & BLACKLISTED LIST) */}
-          <ClientTable
+          {activeSection === 'all-stats' && <ClientTable
             clients={stats.clients}
             loading={loadingStats}
             onRun={handleClientRunClick}
@@ -1348,11 +1327,11 @@ function App() {
             onOpen={openClientModal}
             onBlacklist={handleBlacklistClient}
             onCredential={handleOpenCredentialPopover}
-            state={{ actionInProgress, activeSection, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode }}
-          />
+            state={{ actionInProgress, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode }}
+          />}
 
           {/* SECTION 2: ERRORS VIEW */}
-          <ErrorsView
+          {activeSection === 'errors' && <ErrorsView
             errors={errors}
             filteredErrors={filteredErrors}
             loading={loadingErrors}
@@ -1368,9 +1347,9 @@ function App() {
             toDate={toDate}
             formatInTz={formatInTz}
             renderNavMenu={renderNavMenu}
-          />
+          />}
 
-          <LogsView
+          {activeSection === 'logs' && <LogsView
             logs={logs}
             filteredLogs={filteredLogs}
             error={logsError}
@@ -1382,7 +1361,7 @@ function App() {
             selectedTz={selectedTz}
             formatInTz={formatInTz}
             renderNavMenu={renderNavMenu}
-          />
+          />}
 
         </main>
       </div>
