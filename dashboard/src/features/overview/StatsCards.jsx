@@ -3,7 +3,7 @@ import { AlertOctagon, AlertTriangle, Layers, ShieldCheck, UserCheck, Users, XCi
 export default function StatsCards({ stats }) {
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 lg:gap-4">
-    
+
               {/* Card 1: Active Clients */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-blue-500/40 transition-all">
                 <div>
@@ -17,7 +17,7 @@ export default function StatsCards({ stats }) {
                   <Users className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 2: Clients with >=1 Completed Job */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-cyan-500/40 transition-all">
                 <div>
@@ -33,7 +33,7 @@ export default function StatsCards({ stats }) {
                   <UserCheck className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 3: Total Completed Jobs */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-indigo-500/40 transition-all">
                 <div>
@@ -47,7 +47,7 @@ export default function StatsCards({ stats }) {
                   <Layers className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 4: Completed with Zoho Skipped / Failed */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-all">
                 <div>
@@ -61,7 +61,7 @@ export default function StatsCards({ stats }) {
                   <AlertTriangle className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 5: Properly Completed (Clean / Nothing in reason) */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-emerald-500/40 transition-all">
                 <div>
@@ -75,7 +75,7 @@ export default function StatsCards({ stats }) {
                   <ShieldCheck className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 6: Preflight Failed */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-all">
                 <div>
@@ -89,7 +89,7 @@ export default function StatsCards({ stats }) {
                   <AlertOctagon className="w-5 h-5" />
                 </div>
               </div>
-    
+
               {/* Card 7: Failed Jobs */}
               <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-rose-500/40 transition-all">
                 <div>
@@ -103,7 +103,7 @@ export default function StatsCards({ stats }) {
                   <XCircle className="w-5 h-5" />
                 </div>
               </div>
-    
+
             </div>
   );
 }

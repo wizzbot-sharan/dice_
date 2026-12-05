@@ -14,7 +14,7 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                         <h2 className="text-base font-semibold text-white tracking-tight">Real-Time System & Worker Logs</h2>
                       </div>
                     </div>
-    
+
                     <div className="flex items-center gap-3">
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -26,7 +26,7 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                           className="pl-8 pr-3 py-1 bg-zinc-950/80 border border-zinc-800 rounded-lg text-xs text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500"
                         />
                       </div>
-    
+
                       <button
                         onClick={() => onAutoScrollChange(!autoScrollLogs)}
                         className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${autoScrollLogs
@@ -38,7 +38,7 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                       </button>
                     </div>
                   </div>
-    
+
                   <div className="flex-1 overflow-y-auto p-4 bg-[#000000] font-mono text-[11px] leading-relaxed space-y-1 select-text">
                     {filteredLogs.length === 0 ? (
                       <div className="text-zinc-600 text-center py-20">No matching logs found...</div>
@@ -47,7 +47,7 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                         const isSystem = l.applywizz_id === 'SYSTEM';
                         const isErr = l.message.includes('ERROR') || l.message.includes('FAILED') || l.message.includes('CRITICAL');
                         const isSuccess = l.message.includes('Completed') || l.message.includes('Finished') || l.message.includes('Found');
-    
+
                         return (
                           <div key={i} className="flex items-start gap-2 break-all hover:bg-zinc-900/40 px-1 py-0.5 rounded transition-colors">
                             <span className="text-zinc-600 shrink-0">

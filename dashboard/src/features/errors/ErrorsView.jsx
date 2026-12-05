@@ -17,7 +17,7 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                         </p>
                       </div>
                     </div>
-    
+
                     <div className="flex items-center gap-3">
                       <div className="flex items-center gap-1.5 bg-zinc-900/80 p-1 rounded-xl border border-zinc-800">
                         <button
@@ -48,7 +48,7 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                           Preflight Failed ({errors.filter(e => e.reason === 'no_apply_button').length})
                         </button>
                       </div>
-    
+
                       <button
                         onClick={onRefresh}
                         disabled={loading}
@@ -59,7 +59,7 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                       </button>
                     </div>
                   </div>
-    
+
                   <div className="overflow-x-auto min-h-[450px]">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-[#000000] text-zinc-400 uppercase tracking-wider font-semibold border-b border-zinc-800">
