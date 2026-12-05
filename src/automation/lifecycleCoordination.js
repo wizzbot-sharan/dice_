@@ -49,7 +49,7 @@ function createBrowserLaunchOwner({ getBrowser, publishBrowser, isCurrent, isWit
         }
 
         if (!isValid()) return false;
-        const launch = (async () => {
+        const launch = Promise.resolve().then(async () => {
             let browser;
             try {
                 browser = await launchBrowser();
@@ -64,9 +64,9 @@ function createBrowserLaunchOwner({ getBrowser, publishBrowser, isCurrent, isWit
                 publishBrowser(browser);
                 return true;
             } finally {
-                launching = null;
+                if (launching === launch) launching = null;
             }
-        })();
+        });
         launching = launch;
         return launch;
     };

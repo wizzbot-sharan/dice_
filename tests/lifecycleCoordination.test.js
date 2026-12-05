@@ -99,6 +99,27 @@ test('concurrent manual and scheduled merge startup share one browser launch', a
     assert.ok(browser);
 });
 
+test('synchronous browser launch failure clears single-flight state for retry', async () => {
+    let browser = null;
+    let attempts = 0;
+    const owner = createBrowserLaunchOwner({
+        getBrowser: () => browser,
+        publishBrowser: value => { browser = value; },
+        isCurrent: runId => runId === 5,
+        isWithinOperatingHours: () => true,
+        launchBrowser: () => {
+            attempts++;
+            if (attempts === 1) throw new Error('launch failed');
+            return Promise.resolve({ close: async () => {} });
+        }
+    });
+
+    await assert.rejects(owner(5), /launch failed/);
+    assert.equal(await owner(5), true);
+    assert.equal(attempts, 2);
+    assert.ok(browser);
+});
+
 test('stop during a shared browser launch prevents publication and dispatch', async () => {
     let active = true;
     let browser = null;
