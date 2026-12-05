@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { classifyRunClientResponse } from './api/runClient.js';
 import { requestJson } from './api/client.js';
+import { resolveQueryState } from './api/queryState.js';
 import {
   format,
   parseISO,
@@ -47,6 +48,18 @@ import StatsCards from './features/overview/StatsCards.jsx';
 import ClientTable from './features/clients/ClientTable.jsx';
 import ErrorsView from './features/errors/ErrorsView.jsx';
 import LogsView from './features/logs/LogsView.jsx';
+
+const EMPTY_STATS = {
+  totals: {
+    active_clients: 0,
+    clients_with_completed: 0,
+    total_completed: 0,
+    completed_zoho_skipped: 0,
+    properly_completed: 0,
+    total_failed: 0
+  },
+  clients: []
+};
 
 function App() {
   // Authentication State
@@ -123,23 +136,36 @@ function App() {
   const [isMenuDrawerOpen, setIsMenuDrawerOpen] = useState(false);
 
   // Stats & Client Data
-  const [stats, setStats] = useState({
-    totals: {
-      active_clients: 0,
-      clients_with_completed: 0,
-      total_completed: 0,
-      completed_zoho_skipped: 0,
-      properly_completed: 0,
-      total_failed: 0
-    },
-    clients: []
-  });
+  const [stats, setStats] = useState(EMPTY_STATS);
   const [loadingStats, setLoadingStats] = useState(true);
+  const [statsError, setStatsError] = useState('');
+  const [statsResultQueryKey, setStatsResultQueryKey] = useState('');
+  const statsQueryKey = JSON.stringify([selectedTz, viewMode, selectedRunId, fromDate, toDate]);
+  const statsRequestIdRef = useRef(0);
+  const statsQueryState = resolveQueryState({
+    queryKey: statsQueryKey,
+    resultKey: statsResultQueryKey,
+    data: stats,
+    error: statsError,
+    loading: loadingStats
+  });
+  const currentStats = statsQueryState.status === 'ready' ? statsQueryState.data : EMPTY_STATS;
 
   // Errors State
   const [errors, setErrors] = useState([]);
   const [loadingErrors, setLoadingErrors] = useState(false);
   const [errorsError, setErrorsError] = useState('');
+  const [errorsResultQueryKey, setErrorsResultQueryKey] = useState('');
+  const errorsQueryKey = JSON.stringify([selectedTz, viewMode, selectedRunId, fromDate, toDate]);
+  const errorsRequestIdRef = useRef(0);
+  const errorsQueryState = resolveQueryState({
+    queryKey: errorsQueryKey,
+    resultKey: errorsResultQueryKey,
+    data: errors,
+    error: errorsError,
+    loading: loadingErrors
+  });
+  const currentErrors = errorsQueryState.status === 'ready' ? errorsQueryState.data : [];
 
   // Live Logs State
   const [logs, setLogs] = useState([]);
@@ -456,7 +482,10 @@ function App() {
   };
 
   const fetchStats = async () => {
+    const queryKey = statsQueryKey;
+    const requestId = ++statsRequestIdRef.current;
     setLoadingStats(true);
+    setStatsError('');
     let url = `/api/stats?tz=${encodeURIComponent(selectedTz)}`;
     if (viewMode === 'run' && selectedRunId) {
       url += `&run_id=${encodeURIComponent(selectedRunId)}`;
@@ -465,6 +494,7 @@ function App() {
     }
     try {
       const data = await requestJson(url);
+      if (requestId !== statsRequestIdRef.current) return;
       setStats({
         totals: data.totals || {
           active_clients: 0,
@@ -476,15 +506,26 @@ function App() {
         },
         clients: Array.isArray(data.clients) ? data.clients : []
       });
+      setStatsResultQueryKey(queryKey);
     } catch (e) {
+      if (requestId !== statsRequestIdRef.current) return;
       console.error('Error fetching stats:', e);
+      setStats(EMPTY_STATS);
+      setStatsError(e.message || 'Unable to load overview statistics.');
+      setStatsResultQueryKey(queryKey);
+    } finally {
+      if (requestId === statsRequestIdRef.current) {
+        setLoadingStats(false);
+      }
     }
-    setLoadingStats(false);
   };
 
   const fetchErrors = async () => {
+    const queryKey = errorsQueryKey;
+    const requestId = ++errorsRequestIdRef.current;
     setLoadingErrors(true);
     setErrorsError('');
+    setErrors([]);
     let url = `/api/errors?tz=${encodeURIComponent(selectedTz)}`;
     if (viewMode === 'run' && selectedRunId) {
       url += `&run_id=${encodeURIComponent(selectedRunId)}`;
@@ -493,12 +534,19 @@ function App() {
     }
     try {
       const data = await requestJson(url);
+      if (requestId !== errorsRequestIdRef.current) return;
       setErrors(Array.isArray(data) ? data : []);
+      setErrorsResultQueryKey(queryKey);
     } catch (e) {
+      if (requestId !== errorsRequestIdRef.current) return;
       console.error('Error fetching errors:', e);
       setErrorsError(e.message || 'Unable to load failed applications.');
+      setErrorsResultQueryKey(queryKey);
+    } finally {
+      if (requestId === errorsRequestIdRef.current) {
+        setLoadingErrors(false);
+      }
     }
-    setLoadingErrors(false);
   };
 
   const fetchLogs = async () => {
@@ -837,7 +885,7 @@ function App() {
   });
 
   // Filtered errors
-  const filteredErrors = errors.filter(err => {
+  const filteredErrors = currentErrors.filter(err => {
     if (errorFilter === 'preflight') return err.reason === 'no_apply_button';
     if (errorFilter === 'app_error') return err.reason !== 'no_apply_button';
     return true;
@@ -902,7 +950,7 @@ function App() {
                 </div>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${activeSection === 'all-stats' ? 'bg-blue-500/50 text-white' : 'bg-zinc-800 text-zinc-400'
                   }`}>
-                  {stats.clients.length}
+                  {currentStats.clients.length}
                 </span>
               </button>
 
@@ -1313,15 +1361,20 @@ function App() {
 
       <div className="max-w-7xl w-full mx-auto p-4 lg:p-6 space-y-6 flex-1 flex flex-col">
 
-        <StatsCards stats={stats} />
+        <StatsCards
+          stats={currentStats}
+          loading={statsQueryState.status === 'loading'}
+          error={statsQueryState.status === 'error' ? statsQueryState.error : ''}
+        />
 
         {/* 4. MAIN WORKSPACE (FULL WIDTH) */}
         <main className="w-full flex-1">
 
           {/* SECTION 1: ALL STATS (DEFAULT VIEW - CLIENT LIST & BLACKLISTED LIST) */}
           {activeSection === 'all-stats' && <ClientTable
-            clients={stats.clients}
-            loading={loadingStats}
+            clients={statsQueryState.data?.clients || []}
+            loading={statsQueryState.status === 'loading'}
+            error={statsQueryState.status === 'error' ? statsQueryState.error : ''}
             onRun={handleClientRunClick}
             onPurge={setClientToPurge}
             onOpen={openClientModal}
@@ -1332,10 +1385,10 @@ function App() {
 
           {/* SECTION 2: ERRORS VIEW */}
           {activeSection === 'errors' && <ErrorsView
-            errors={errors}
+            errors={currentErrors}
             filteredErrors={filteredErrors}
-            loading={loadingErrors}
-            error={errorsError}
+            loading={errorsQueryState.status === 'loading'}
+            error={errorsQueryState.status === 'error' ? errorsQueryState.error : ''}
             errorFilter={errorFilter}
             onFilterChange={setErrorFilter}
             onRefresh={fetchErrors}

@@ -1,6 +1,9 @@
 import { AlertOctagon, ExternalLink, RefreshCw } from 'lucide-react';
+import { getViewContentState } from '../../api/queryState.js';
 
 export default function ErrorsView({ errors, filteredErrors, loading, error, errorFilter, onFilterChange, onRefresh, selectedTz, selectedRunId, selectedRunObj, viewMode, fromDate, toDate, formatInTz, renderNavMenu }) {
+  const contentState = getViewContentState({ error, loading, hasRows: filteredErrors.length > 0 });
+
   return (
     <>
                 <div className="bg-[#000000] border border-zinc-800 rounded-2xl shadow-xl overflow-hidden flex flex-col">
@@ -73,7 +76,11 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-800/60">
-                        {loading ? (
+                        {contentState === 'error' ? (
+                          <tr>
+                            <td colSpan="6" role="alert" className="px-6 py-12 text-center text-rose-300">{error}</td>
+                          </tr>
+                        ) : contentState === 'loading' ? (
                           <tr>
                             <td colSpan="6" className="px-6 py-12 text-center text-zinc-500">
                               <div className="inline-flex items-center gap-2">
@@ -82,7 +89,7 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                               </div>
                             </td>
                           </tr>
-                        ) : filteredErrors.length === 0 ? (
+                        ) : contentState === 'empty' ? (
                           <tr>
                             <td colSpan="6" className="px-6 py-12 text-center text-zinc-500">
                               No failed jobs found matching this filter. Clean run!
@@ -137,7 +144,6 @@ export default function ErrorsView({ errors, filteredErrors, loading, error, err
                     </table>
                   </div>
                 </div>
-      {error && <div role="alert" className="mb-3 rounded-lg border border-rose-800/60 bg-rose-950/40 px-4 py-2 text-xs text-rose-300">{error}</div>}
     </>
   );
 }

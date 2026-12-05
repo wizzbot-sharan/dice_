@@ -1,7 +1,9 @@
 import { Search, Terminal } from 'lucide-react';
+import { getViewContentState } from '../../api/queryState.js';
 
 export default function LogsView({ filteredLogs, error, logFilter, onFilterChange, autoScroll, onAutoScrollChange, logsEndRef, selectedTz, formatInTz, renderNavMenu }) {
   const autoScrollLogs = autoScroll;
+  const contentState = getViewContentState({ error, hasRows: filteredLogs.length > 0 });
   return (
     <>
               {/* SECTION 3: LIVE LOGS VIEW */}
@@ -40,7 +42,9 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                   </div>
 
                   <div className="flex-1 overflow-y-auto p-4 bg-[#000000] font-mono text-[11px] leading-relaxed space-y-1 select-text">
-                    {filteredLogs.length === 0 ? (
+                    {contentState === 'error' ? (
+                      <div role="alert" className="text-rose-300 text-center py-20">{error}</div>
+                    ) : contentState === 'empty' ? (
                       <div className="text-zinc-600 text-center py-20">No matching logs found...</div>
                     ) : (
                       filteredLogs.map((l, i) => {
@@ -68,7 +72,6 @@ export default function LogsView({ filteredLogs, error, logFilter, onFilterChang
                     <div ref={logsEndRef} />
                   </div>
                 </div>
-      {error && <div role="alert" className="mt-3 rounded-lg border border-rose-800/60 bg-rose-950/40 px-4 py-2 text-xs text-rose-300">{error}</div>}
     </>
   );
 }

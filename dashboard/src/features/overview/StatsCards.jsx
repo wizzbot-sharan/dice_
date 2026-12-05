@@ -1,6 +1,14 @@
 import { AlertOctagon, AlertTriangle, Layers, ShieldCheck, UserCheck, Users, XCircle } from 'lucide-react';
 
-export default function StatsCards({ stats }) {
+export default function StatsCards({ stats, loading, error }) {
+  if (error) {
+    return <div role="alert" className="rounded-xl border border-rose-800/60 bg-rose-950/40 px-4 py-3 text-sm text-rose-300">{error}</div>;
+  }
+
+  if (loading) {
+    return <div role="status" className="rounded-xl border border-zinc-800 bg-[#000000] px-4 py-8 text-center text-sm text-zinc-400">Loading overview statistics...</div>;
+  }
+
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 lg:gap-4">
 

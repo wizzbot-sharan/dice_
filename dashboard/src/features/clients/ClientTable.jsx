@@ -1,6 +1,6 @@
 import { Ban, ChevronDown, ChevronRight, Eye, EyeOff, Lock, Play, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 
-export default function ClientTable({ clients, loading, onRun, onPurge, onOpen, onBlacklist, onCredential, state }) {
+export default function ClientTable({ clients, loading, error, onRun, onPurge, onOpen, onBlacklist, onCredential, state }) {
   const { actionInProgress, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode } = state;
   const stats = { clients };
   const loadingStats = loading;
@@ -38,7 +38,11 @@ export default function ClientTable({ clients, loading, onRun, onPurge, onOpen, 
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-800/60">
-                        {loadingStats ? (
+                        {error ? (
+                          <tr>
+                            <td colSpan="7" role="alert" className="px-6 py-12 text-center text-rose-300">{error}</td>
+                          </tr>
+                        ) : loadingStats ? (
                           <tr>
                             <td colSpan="7" className="px-6 py-12 text-center text-zinc-500">
                               <div className="inline-flex items-center gap-2">
