@@ -54,9 +54,10 @@ function createPollLifecycle({
         isCurrent(candidateRunId) {
             return active && candidateRunId === runId;
         },
-        async awaitCurrent(candidateRunId, operation) {
-            const value = await operation;
-            return { current: active && candidateRunId === runId, value };
+        continueIfCurrent(candidateRunId, continuation) {
+            if (!active || candidateRunId !== runId) return false;
+            continuation();
+            return true;
         },
         currentScope() {
             return clientId;

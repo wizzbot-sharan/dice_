@@ -996,20 +996,17 @@ async function pollAndIngestNewJobs(clientId, runId) {
         sysLog('[POLLER] Running 30-minute background check for newly scraped jobs...');
 
         const freshJobsQuery = buildFreshJobsQuery(clientId);
-        const freshJobsResult = await pollLifecycle.awaitCurrent(
-            runId, queryDB(freshJobsQuery.sql, freshJobsQuery.params)
-        );
-        if (!freshJobsResult.current) return;
-        const freshJobs = freshJobsResult.value;
+        const freshJobs = await queryDB(freshJobsQuery.sql, freshJobsQuery.params);
+        if (!pollLifecycle.isCurrent(runId)) return;
 
         const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
 
-        const todayCountsResult = await pollLifecycle.awaitCurrent(runId, getTodayCompletedCountsMap());
-        if (!todayCountsResult.current) return;
-        const todayCountsMap = todayCountsResult.value;
-        for (const [uid, count] of todayCountsMap.entries()) {
-            clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
-        }
+        const todayCountsMap = await getTodayCompletedCountsMap();
+        if (!pollLifecycle.continueIfCurrent(runId, () => {
+            for (const [uid, count] of todayCountsMap.entries()) {
+                clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
+            }
+        })) return;
 
         const eligibleRows = freshJobs.filter(row => {
             if (purgedClientsToday.has(row.applywizz_id)) return false;
@@ -1038,22 +1035,21 @@ async function pollAndIngestNewJobs(clientId, runId) {
         sysLog(`[POLLER] Discovered ${newJobs.length} new scraped jobs across ${uniqueNewClients.length} clients.`);
 
         const clientsToPrecheck = newJobs.map(r => ({ email_id: r.email_id, applywizz_id: r.applywizz_id }));
-        const precheckResult = await pollLifecycle.awaitCurrent(
-            runId, precheckZohoConnections(clientsToPrecheck)
-        );
-        if (!precheckResult.current) return;
-        const precheckedClients = precheckResult.value;
+        const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
+        if (!pollLifecycle.isCurrent(runId)) return;
 
         const queueState = createJobQueueState({
             live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts,
             fatalLoginClients, purgedClients: purgedClientsToday, blacklistedClients
         });
         const previousLiveCount = jobQueue.length;
-        queueState.ingest(newJobs, {
-            source: 'background', precheckedClients, credentials: clientCredentialsMap,
-            defaultPassword: process.env.DICE_PASSWORD
-        });
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
+        if (!pollLifecycle.continueIfCurrent(runId, () => {
+            queueState.ingest(newJobs, {
+                source: 'background', precheckedClients, credentials: clientCredentialsMap,
+                defaultPassword: process.env.DICE_PASSWORD
+            });
+            ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
+        })) return;
         const promotedCount = jobQueue.length - previousLiveCount;
 
         if (promotedCount > 0) {
@@ -2313,23 +2309,44 @@ app.post('/api/run-client', async (req, res) => {
         ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         // Claim a manual run as soon as its queue is published, before persistence can yield to cron.
-        pollLifecycle.claimManual(applywizz_id);
+        const manualRunId = pollLifecycle.claimManual(applywizz_id);
         isRunActive = true;
         await syncMasterBacklog();
+        if (!pollLifecycle.isCurrent(manualRunId)) {
+            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+        }
         await syncLiveQueue();
+        if (!pollLifecycle.isCurrent(manualRunId)) {
+            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+        }
         await getOrCreateDailyRun();
+        if (!pollLifecycle.isCurrent(manualRunId)) {
+            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+        }
 
         // Wake up automation engine if idle
-        isRunActive = true;
-        isBrowserIdleClosed = false;
-        consecutiveEmptyPolls = 0;
+        if (!pollLifecycle.continueIfCurrent(manualRunId, () => {
+            isRunActive = true;
+            isBrowserIdleClosed = false;
+            consecutiveEmptyPolls = 0;
+        })) {
+            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+        }
 
         if (!globalBrowser) {
             sysLog(`[MANUAL-RUN] Launching Chromium browser for client ${applywizz_id}...`);
             const isHeadless = process.env.HEADLESS !== 'false';
-            globalBrowser = await chromium.launch({ headless: isHeadless });
+            const launchedBrowser = await chromium.launch({ headless: isHeadless });
+            if (!pollLifecycle.isCurrent(manualRunId)) {
+                await launchedBrowser.close().catch(() => { });
+                return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            }
+            globalBrowser = launchedBrowser;
         }
 
+        if (!pollLifecycle.isCurrent(manualRunId)) {
+            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+        }
         if (!cooldownTimer) startCooldownEngine();
         checkQueue();
 

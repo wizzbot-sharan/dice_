@@ -42,23 +42,53 @@ test('a poll from a stopped run cannot mutate the restarted manual run', () => {
     assert.equal(lifecycle.currentScope(), 'client-2');
 });
 
-test('a deferred precheck resolving after restart is marked obsolete', async () => {
+test('a deferred precheck resolving after restart cannot mutate the successor queue', async () => {
     const fake = createFakeTimers();
     const lifecycle = createPollLifecycle({ setIntervalFn: fake.setInterval, clearIntervalFn: fake.clearInterval, onPoll() {} });
     const oldRun = lifecycle.claimScheduled();
     let resolvePrecheck;
-    const pendingPrecheck = lifecycle.awaitCurrent(oldRun, new Promise(resolve => {
-        resolvePrecheck = resolve;
-    }));
+    let queue = [];
+    const pendingPrecheck = (async () => {
+        const prechecked = await new Promise(resolve => {
+            resolvePrecheck = resolve;
+        });
+        return lifecycle.continueIfCurrent(oldRun, () => {
+            queue = prechecked;
+        });
+    })();
 
     lifecycle.stop();
     lifecycle.claimManual('client-2');
     resolvePrecheck([{ applywizz_id: 'other-client' }]);
 
-    assert.deepEqual(await pendingPrecheck, {
-        current: false,
-        value: [{ applywizz_id: 'other-client' }]
-    });
+    assert.equal(await pendingPrecheck, false);
+    assert.deepEqual(queue, []);
+});
+
+test('purge during manual persistence prevents the continuation from waking automation', async () => {
+    const fake = createFakeTimers();
+    const lifecycle = createPollLifecycle({ setIntervalFn: fake.setInterval, clearIntervalFn: fake.clearInterval, onPoll() {} });
+    const manualRun = lifecycle.claimManual('client-1');
+    let isRunActive = true;
+    let engineWoke = false;
+    let resolvePersistence;
+    const continuation = (async () => {
+        await new Promise(resolve => {
+            resolvePersistence = resolve;
+        });
+        return lifecycle.continueIfCurrent(manualRun, () => {
+            isRunActive = true;
+            engineWoke = true;
+        });
+    })();
+
+    lifecycle.stop();
+    isRunActive = false;
+    resolvePersistence();
+
+    assert.equal(await continuation, false);
+    assert.equal(isRunActive, false);
+    assert.equal(engineWoke, false);
 });
 
 test('an active manual request preserves the existing timer and the callback reads current scope', () => {
