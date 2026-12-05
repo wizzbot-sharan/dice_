@@ -79,6 +79,20 @@ function createJobQueueState({
         nextDispatchable({ activeUsers, activeWorkers, maxWorkers }) {
             if (activeWorkers >= maxWorkers) return null;
             while (true) {
+                const cappedLiveIndex = liveJobs.findIndex(job =>
+                    job.status !== 'PROCESSING' &&
+                    !activeUsers.has(job.applywizz_id) &&
+                    job.capOverride !== true &&
+                    (successCounts[job.applywizz_id] || 0) >= 10
+                );
+                if (cappedLiveIndex !== -1) {
+                    const [cappedJob] = liveJobs.splice(cappedLiveIndex, 1);
+                    const overrideIndex = backlogJobs.findIndex(job =>
+                        job.applywizz_id === cappedJob.applywizz_id && job.capOverride === true
+                    );
+                    if (overrideIndex !== -1) liveJobs.push(backlogJobs.splice(overrideIndex, 1)[0]);
+                    continue;
+                }
                 const job = liveJobs.find(item => item.status === 'PENDING' && !activeUsers.has(item.applywizz_id));
                 if (!job) return null;
                 if ((successCounts[job.applywizz_id] || 0) < 10 || job.capOverride === true) return job;
@@ -104,6 +118,20 @@ function createJobQueueState({
                 precheckedClients = [], credentials = new Map(), defaultPassword
             } = options;
             if (source === 'manual' && clientId) purged.delete(clientId);
+            const capOverrideRequested = source === 'manual' && extendCap;
+            const clientIsCapped = Math.max(todayCount, successCounts[clientId] || 0) >= 10;
+            if (capOverrideRequested && clientIsCapped) {
+                for (let i = liveJobs.length - 1; i >= 0; i--) {
+                    const job = liveJobs[i];
+                    if (job.applywizz_id === clientId && job.status !== 'PROCESSING' && job.capOverride !== true) {
+                        liveJobs.splice(i, 1);
+                    }
+                }
+                for (let i = backlogJobs.length - 1; i >= 0; i--) {
+                    const job = backlogJobs[i];
+                    if (job.applywizz_id === clientId && job.capOverride !== true) backlogJobs.splice(i, 1);
+                }
+            }
             const keys = new Set([...liveJobs, ...backlogJobs]
                 .filter(job => job && job.applywizz_id && job.url)
                 .map(job => `${String(job.applywizz_id).trim()}::${String(job.url).trim()}`));

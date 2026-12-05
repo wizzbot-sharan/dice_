@@ -111,6 +111,53 @@ test('manual run with extension can queue jobs after ten completions', () => {
     assert.equal(queue.snapshot().backlog[0].capOverride, true);
 });
 
+test('manual extension skips an ordinary backlog job when idle at the cap', () => {
+    const queue = createJobQueueState({
+        backlog: [{ id: 1, ...row('A', '/ordinary'), status: 'PENDING' }],
+        successCounts: { A: 10 }
+    });
+    queue.ingest([row('A', '/extended')], {
+        source: 'manual', clientId: 'A', todayCount: 10, extendCap: true
+    });
+    const next = queue.nextDispatchable({ activeUsers: new Set(), activeWorkers: 0, maxWorkers: 10 });
+    assert.equal(next?.url, '/extended');
+    assert.equal(next?.capOverride, true);
+    assert.deepEqual(urls(queue.snapshot().backlog), []);
+});
+
+test('manual extension hands off from capped pending and cooldown jobs', () => {
+    for (const status of ['PENDING', 'COOLDOWN']) {
+        const queue = createJobQueueState({
+            live: [{ id: 1, ...row('A', '/ordinary'), status, cooldown_until_ms: 1000 }],
+            successCounts: { A: 10 }
+        });
+        queue.ingest([row('A', '/extended')], {
+            source: 'manual', clientId: 'A', todayCount: 10, extendCap: true
+        });
+        const next = queue.nextDispatchable({ activeUsers: new Set(), activeWorkers: 0, maxWorkers: 10 });
+        assert.equal(next?.url, '/extended', `status ${status}`);
+        assert.equal(next?.capOverride, true, `status ${status}`);
+        assert.deepEqual(queue.snapshot().backlog, [], `status ${status}`);
+    }
+});
+
+test('manual extension keeps processing work and promotes after it completes', () => {
+    const processing = { id: 1, ...row('A', '/processing'), status: 'PROCESSING' };
+    const queue = createJobQueueState({ live: [processing], successCounts: { A: 10 } });
+    queue.ingest([row('A', '/extended')], {
+        source: 'manual', clientId: 'A', todayCount: 10, extendCap: true
+    });
+    assert.deepEqual(queue.snapshot().live.map(job => job.url), ['/processing']);
+    assert.deepEqual(queue.snapshot().backlog.map(job => job.url), ['/extended']);
+
+    const outcome = queue.complete(processing, {
+        reason: 'no_apply_button', isRunActive: true, nowMs: 100, randomFn: () => 0
+    });
+    assert.equal(outcome.kind, 'immediate');
+    assert.equal(outcome.nextJob.url, '/extended');
+    assert.equal(outcome.nextJob.capOverride, true);
+});
+
 test('manual run reactivates a purged client and preserves an existing live job', () => {
     const queue = createJobQueueState({
         live: [{ id: 2, ...row('A', '/in-progress'), status: 'PROCESSING' }],
