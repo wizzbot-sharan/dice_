@@ -614,11 +614,7 @@ function App() {
   };
 
   const handleClientRunClick = (client) => {
-    if ((client.completed_count || 0) >= 10) {
-      setClientToExtendRun(client);
-    } else {
-      executeRunClient(client, false);
-    }
+    executeRunClient(client, false);
   };
 
   const executeRunClient = async (client, extendCap) => {
