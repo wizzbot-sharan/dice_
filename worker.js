@@ -13,7 +13,7 @@ const { createJobQueueState } = require('./lib/jobQueue');
 const { createApplicationsRouter } = require('./lib/applicationsApi');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
-const { nextPollScope } = require('./src/automation/pollScope');
+const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -113,13 +113,12 @@ let isBrowserRestarting = false;
 let isBrowserIdleClosed = false;
 const BROWSER_RESTART_LIMIT = 50;
 let cooldownTimer = null;
-let backlogPollerInterval = null;
-let newJobPollClientId = null;
 let consecutiveEmptyPolls = 0;
 let fatalLoginClients = new Set();
 let isRunActive = false;
 let isArchivingInProgress = false;
 let currentRunId = null;
+const pollLifecycle = createPollLifecycle({ onPoll: pollAndIngestNewJobs });
 
 async function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
     const runId = `RUN-${targetDate}`;
@@ -907,10 +906,7 @@ function startCooldownEngine() {
 }
 
 async function terminateJobRun(reason) {
-    if (backlogPollerInterval) {
-        clearInterval(backlogPollerInterval);
-        backlogPollerInterval = null;
-    }
+    pollLifecycle.stop();
     if (cooldownTimer) {
         clearInterval(cooldownTimer);
         cooldownTimer = null;
@@ -994,23 +990,23 @@ async function terminateJobRun(reason) {
     });
 }
 
-function startBackgroundJobPoller() {
-    if (backlogPollerInterval) clearInterval(backlogPollerInterval);
-    const clientId = newJobPollClientId;
-    backlogPollerInterval = setInterval(() => pollAndIngestNewJobs(clientId), 30 * 60 * 1000);
-}
-
-async function pollAndIngestNewJobs(clientId = null) {
-    if (!isRunActive || !isWithinOperatingHours()) return;
+async function pollAndIngestNewJobs(clientId, runId) {
+    if (!pollLifecycle.isCurrent(runId) || !isRunActive || !isWithinOperatingHours()) return;
     try {
         sysLog('[POLLER] Running 30-minute background check for newly scraped jobs...');
 
         const freshJobsQuery = buildFreshJobsQuery(clientId);
-        const freshJobs = await queryDB(freshJobsQuery.sql, freshJobsQuery.params);
+        const freshJobsResult = await pollLifecycle.awaitCurrent(
+            runId, queryDB(freshJobsQuery.sql, freshJobsQuery.params)
+        );
+        if (!freshJobsResult.current) return;
+        const freshJobs = freshJobsResult.value;
 
         const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
 
-        const todayCountsMap = await getTodayCompletedCountsMap();
+        const todayCountsResult = await pollLifecycle.awaitCurrent(runId, getTodayCompletedCountsMap());
+        if (!todayCountsResult.current) return;
+        const todayCountsMap = todayCountsResult.value;
         for (const [uid, count] of todayCountsMap.entries()) {
             clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
         }
@@ -1026,10 +1022,11 @@ async function pollAndIngestNewJobs(clientId = null) {
 
         if (newJobs.length === 0) {
             sysLog('[POLLER] No new matching scraped jobs found during check.');
-            if (jobQueue.length === 0 && masterBacklog.length === 0 && activeWorkers === 0) {
+            if (pollLifecycle.isCurrent(runId) && jobQueue.length === 0 && masterBacklog.length === 0 && activeWorkers === 0) {
                 consecutiveEmptyPolls++;
                 sysLog(`[POLLER] Queues are empty. Consecutive empty checks: ${consecutiveEmptyPolls}/2.`);
                 if (consecutiveEmptyPolls >= 2) {
+                    if (!pollLifecycle.isCurrent(runId)) return;
                     await terminateJobRun("No new scraped jobs discovered after 2 consecutive 30-minute background checks.");
                 }
             }
@@ -1041,7 +1038,11 @@ async function pollAndIngestNewJobs(clientId = null) {
         sysLog(`[POLLER] Discovered ${newJobs.length} new scraped jobs across ${uniqueNewClients.length} clients.`);
 
         const clientsToPrecheck = newJobs.map(r => ({ email_id: r.email_id, applywizz_id: r.applywizz_id }));
-        const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
+        const precheckResult = await pollLifecycle.awaitCurrent(
+            runId, precheckZohoConnections(clientsToPrecheck)
+        );
+        if (!precheckResult.current) return;
+        const precheckedClients = precheckResult.value;
 
         const queueState = createJobQueueState({
             live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts,
@@ -1060,11 +1061,15 @@ async function pollAndIngestNewJobs(clientId = null) {
         }
 
         await syncMasterBacklog();
+        if (!pollLifecycle.isCurrent(runId)) return;
         await syncLiveQueue();
+        if (!pollLifecycle.isCurrent(runId)) return;
         await getOrCreateDailyRun();
+        if (!pollLifecycle.isCurrent(runId)) return;
 
         if (jobQueue.some(j => j.status === 'PENDING')) {
             await ensureBrowserOpen();
+            if (!pollLifecycle.isCurrent(runId)) return;
             checkQueue();
         }
     } catch (err) {
@@ -1248,8 +1253,7 @@ async function startJobRun(isFresh = true) {
     const isAlreadyRunning = isRunActive || jobQueue.length > 0 || masterBacklog.length > 0;
 
     if (isAlreadyRunning) {
-        newJobPollClientId = nextPollScope(newJobPollClientId, 'scheduled-merge');
-        if (backlogPollerInterval) startBackgroundJobPoller();
+        pollLifecycle.claimScheduled();
         sysLog('=== SCHEDULED CRON FIRED (MERGE MODE) ===');
         sysLog('Automation is currently active with early triggered clients. Merging remaining clients...');
 
@@ -1314,14 +1318,13 @@ async function startJobRun(isFresh = true) {
     }
 
     sysLog('=== STARTING SCHEDULED JOB RUN (FRESH MODE) ===');
+    pollLifecycle.claimScheduled();
     isRunActive = true;
-    newJobPollClientId = nextPollScope(newJobPollClientId, 'scheduled-start');
     consecutiveEmptyPolls = 0;
     fatalLoginClients.clear();
     isBrowserIdleClosed = false;
 
     // Start 30-minute background backlog scraper poller
-    startBackgroundJobPoller();
     sysLog('Started 30-minute background backlog scraper poller.');
 
     if (!process.env.DATABASE_URL) {
@@ -1931,10 +1934,7 @@ app.post('/api/purge-queue', async (req, res) => {
         const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
         queueState.clear();
         ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-        if (backlogPollerInterval) {
-            clearInterval(backlogPollerInterval);
-            backlogPollerInterval = null;
-        }
+        pollLifecycle.stop();
         isRunActive = false;
         sysLog(`Queue manually purged via Dashboard API. Cleared ${deletedCount} items from memory.`);
         res.json({ message: 'Queue Purged Successfully', cleared: deletedCount });
@@ -2312,14 +2312,14 @@ app.post('/api/run-client', async (req, res) => {
         });
         ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
+        // Claim a manual run as soon as its queue is published, before persistence can yield to cron.
+        pollLifecycle.claimManual(applywizz_id);
+        isRunActive = true;
         await syncMasterBacklog();
         await syncLiveQueue();
         await getOrCreateDailyRun();
 
         // Wake up automation engine if idle
-        if (!isRunActive) {
-            newJobPollClientId = nextPollScope(newJobPollClientId, 'manual-start', applywizz_id);
-        }
         isRunActive = true;
         isBrowserIdleClosed = false;
         consecutiveEmptyPolls = 0;
@@ -2331,8 +2331,6 @@ app.post('/api/run-client', async (req, res) => {
         }
 
         if (!cooldownTimer) startCooldownEngine();
-        startBackgroundJobPoller();
-
         checkQueue();
 
         res.json({
