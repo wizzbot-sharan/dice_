@@ -1,0 +1,53 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+const { createAnalyticsRouter } = require('../src/http/routes/analytics');
+const { getTimeFilter, TZ_MAP } = require('../src/http/timeFilter');
+
+test('time filter preserves timezone aliases and parameter numbering', () => {
+    assert.equal(TZ_MAP.IST, 'Asia/Kolkata');
+    assert.deepEqual(getTimeFilter('2026-12-01', '2026-12-02', 'UTC', 2), {
+        clause: "(time AT TIME ZONE 'UTC' AT TIME ZONE $2) >= $3::timestamp AND (time AT TIME ZONE 'UTC' AT TIME ZONE $2) <= $4::timestamp",
+        params: ['UTC', '2026-12-01', '2026-12-02']
+    });
+});
+
+async function withServer(queryDB, fn) {
+    const app = express();
+    app.use(createAnalyticsRouter({ queryDB }));
+    const server = await new Promise(resolve => {
+        const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+    });
+    try {
+        await fn(`http://127.0.0.1:${server.address().port}`);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+    }
+}
+
+test('daily analytics preserves JSON rows and passes timezone/date parameters', async () => {
+    const calls = [];
+    await withServer(async (sql, params) => {
+        calls.push({ sql, params });
+        return [{ day: '2026-12-01', count: 3, clients: 2 }];
+    }, async base => {
+        const response = await fetch(`${base}/api/analytics/daily?from=2026-12-01&to=2026-12-02&tz=UTC`);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), [{ day: '2026-12-01', count: 3, clients: 2 }]);
+    });
+    assert.deepEqual(calls[0].params, ['UTC', '2026-12-01', '2026-12-02']);
+});
+
+test('graph-data JSON and XML keep their content types and response formats', async () => {
+    const queryDB = async sql => sql.includes('COUNT(DISTINCT applywizz_id)::int as total_clients')
+        ? [{ total_clients: 0 }]
+        : [];
+    await withServer(queryDB, async base => {
+        const json = await fetch(`${base}/api/analytics/graph-data.json?from=2026-12-01&to=2026-12-01`);
+        assert.match(json.headers.get('content-type'), /^application\/json/);
+        assert.equal((await json.json()).success, true);
+        const xml = await fetch(`${base}/api/analytics/graph-data.xml?from=2026-12-01&to=2026-12-01`);
+        assert.match(xml.headers.get('content-type'), /^application\/xml/);
+        assert.match(await xml.text(), /^<\?xml/);
+    });
+});
