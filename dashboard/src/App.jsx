@@ -822,7 +822,7 @@ function App() {
 
   const triggerAutomation = async () => {
     const action = window.prompt(
-      "Choose automation run mode:\nType 'fresh' to reset 10-job limits to 0\nType 'resume' to continue existing run",
+      "Choose automation run mode:\nType 'fresh' to load fresh jobs (the 10-job run cap still applies)\nType 'resume' to continue existing run",
       "fresh"
     );
     if (!action || (action !== 'fresh' && action !== 'resume')) return;

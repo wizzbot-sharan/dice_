@@ -29,6 +29,37 @@ test('scheduled merge during manual persistence keeps global scope after manual 
     assert.equal(lifecycle.isCurrent(manualRun), true);
 });
 
+test('scheduled merge invalidates an in-flight scoped poll without changing the active run', () => {
+    const fake = createFakeTimers();
+    const lifecycle = createPollLifecycle({ setIntervalFn: fake.setInterval, clearIntervalFn: fake.clearInterval, onPoll() {} });
+    const runId = lifecycle.claimManual('client-1');
+    const pollToken = lifecycle.currentPollToken();
+    let ingested = false;
+
+    lifecycle.claimScheduled();
+    const accepted = lifecycle.continueIfCurrentPoll(runId, pollToken, () => { ingested = true; });
+
+    assert.equal(lifecycle.isCurrent(runId), true);
+    assert.equal(accepted, false);
+    assert.equal(ingested, false);
+    assert.equal(lifecycle.currentScope(), null);
+});
+
+test('widening poll scope resets consecutive empty results', () => {
+    const fake = createFakeTimers();
+    let emptyPolls = 2;
+    const lifecycle = createPollLifecycle({
+        setIntervalFn: fake.setInterval,
+        clearIntervalFn: fake.clearInterval,
+        onPoll() {},
+        onScopeWidened: () => { emptyPolls = 0; }
+    });
+    lifecycle.claimManual('client-1');
+    lifecycle.claimScheduled();
+
+    assert.equal(emptyPolls, 0);
+});
+
 test('a poll from a stopped run cannot mutate the restarted manual run', () => {
     const fake = createFakeTimers();
     const lifecycle = createPollLifecycle({ setIntervalFn: fake.setInterval, clearIntervalFn: fake.clearInterval, onPoll() {} });

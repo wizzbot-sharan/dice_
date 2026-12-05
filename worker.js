@@ -18,6 +18,7 @@ const { createApp } = require('./src/http/app');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
+const { runHardCutoff } = require('./src/automation/hardCutoff');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -122,7 +123,10 @@ let fatalLoginClients = new Set();
 let isRunActive = false;
 let isArchivingInProgress = false;
 let currentRunId = null;
-const pollLifecycle = createPollLifecycle({ onPoll: pollAndIngestNewJobs });
+const pollLifecycle = createPollLifecycle({
+    onPoll: pollAndIngestNewJobs,
+    onScopeWidened: () => { consecutiveEmptyPolls = 0; }
+});
 
 async function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
     const runId = `RUN-${targetDate}`;
@@ -994,19 +998,19 @@ async function terminateJobRun(reason) {
     });
 }
 
-async function pollAndIngestNewJobs(clientId, runId) {
-    if (!pollLifecycle.isCurrent(runId) || !isRunActive || !isWithinOperatingHours()) return;
+async function pollAndIngestNewJobs(clientId, runId, pollToken) {
+    if (!pollLifecycle.isCurrentPoll(runId, pollToken) || !isRunActive || !isWithinOperatingHours()) return;
     try {
         sysLog('[POLLER] Running 30-minute background check for newly scraped jobs...');
 
         const freshJobsQuery = buildFreshJobsQuery(clientId);
         const freshJobs = await queryDB(freshJobsQuery.sql, freshJobsQuery.params);
-        if (!pollLifecycle.isCurrent(runId)) return;
+        if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
 
         const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
 
         const todayCountsMap = await getTodayCompletedCountsMap();
-        if (!pollLifecycle.continueIfCurrent(runId, () => {
+        if (!pollLifecycle.continueIfCurrentPoll(runId, pollToken, () => {
             for (const [uid, count] of todayCountsMap.entries()) {
                 clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
             }
@@ -1023,11 +1027,11 @@ async function pollAndIngestNewJobs(clientId, runId) {
 
         if (newJobs.length === 0) {
             sysLog('[POLLER] No new matching scraped jobs found during check.');
-            if (pollLifecycle.isCurrent(runId) && jobQueue.length === 0 && masterBacklog.length === 0 && activeWorkers === 0) {
+            if (pollLifecycle.isCurrentPoll(runId, pollToken) && jobQueue.length === 0 && masterBacklog.length === 0 && activeWorkers === 0) {
                 consecutiveEmptyPolls++;
                 sysLog(`[POLLER] Queues are empty. Consecutive empty checks: ${consecutiveEmptyPolls}/2.`);
                 if (consecutiveEmptyPolls >= 2) {
-                    if (!pollLifecycle.isCurrent(runId)) return;
+                    if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
                     await terminateJobRun("No new scraped jobs discovered after 2 consecutive 30-minute background checks.");
                 }
             }
@@ -1040,14 +1044,14 @@ async function pollAndIngestNewJobs(clientId, runId) {
 
         const clientsToPrecheck = newJobs.map(r => ({ email_id: r.email_id, applywizz_id: r.applywizz_id }));
         const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
-        if (!pollLifecycle.isCurrent(runId)) return;
+        if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
 
         const queueState = createJobQueueState({
             live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts,
             fatalLoginClients, purgedClients: purgedClientsToday, blacklistedClients
         });
         const previousLiveCount = jobQueue.length;
-        if (!pollLifecycle.continueIfCurrent(runId, () => {
+        if (!pollLifecycle.continueIfCurrentPoll(runId, pollToken, () => {
             queueState.ingest(newJobs, {
                 source: 'background', precheckedClients, credentials: clientCredentialsMap,
                 defaultPassword: process.env.DICE_PASSWORD
@@ -1061,15 +1065,15 @@ async function pollAndIngestNewJobs(clientId, runId) {
         }
 
         await syncMasterBacklog();
-        if (!pollLifecycle.isCurrent(runId)) return;
+        if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
         await syncLiveQueue();
-        if (!pollLifecycle.isCurrent(runId)) return;
+        if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
         await getOrCreateDailyRun();
-        if (!pollLifecycle.isCurrent(runId)) return;
+        if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
 
         if (jobQueue.some(j => j.status === 'PENDING')) {
             await ensureBrowserOpen();
-            if (!pollLifecycle.isCurrent(runId)) return;
+            if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
             checkQueue();
         }
     } catch (err) {
@@ -1754,7 +1758,17 @@ const runClientAction = async body => {
         const remainingQuota = extend_cap ? unqueuedJobs.length : Math.max(1, 10 - todayCount);
         const freshJobs = unqueuedJobs.slice(0, remainingQuota);
 
-        if (freshJobs.length === 0) {
+        let prechecked = [];
+        if (freshJobs.length > 0) {
+            prechecked = await precheckZohoConnections([{ email_id: freshJobs[0].email_id, applywizz_id }]);
+        }
+
+        const queueState = createJobQueueState({
+            live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts
+        });
+        const markedQueuedJobs = extend_cap ? queueState.markCapOverrides(jobs, applywizz_id) : 0;
+
+        if (freshJobs.length === 0 && markedQueuedJobs === 0) {
             return { status: 200, body: {
                 success: true,
                 count: 0,
@@ -1762,18 +1776,16 @@ const runClientAction = async body => {
             } };
         }
 
-        // Zoho connection precheck
-        const prechecked = await precheckZohoConnections([{ email_id: freshJobs[0].email_id, applywizz_id }]);
-        const zohoConn = prechecked[0]?.zoho_connected || false;
-
-        const queueState = createJobQueueState({
-            live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts
-        });
-        queueState.ingest(freshJobs, {
-            source: 'manual', clientId: applywizz_id, todayCount, extendCap: !!extend_cap,
-            precheckedClients: [{ applywizz_id, zoho_connected: zohoConn }],
-            credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
-        });
+        let acceptedNewJobs = 0;
+        if (freshJobs.length > 0) {
+            const zohoConn = prechecked[0]?.zoho_connected || false;
+            const intake = queueState.ingest(freshJobs, {
+                source: 'manual', clientId: applywizz_id, todayCount, extendCap: !!extend_cap,
+                precheckedClients: [{ applywizz_id, zoho_connected: zohoConn }],
+                credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
+            });
+            acceptedNewJobs = intake.accepted;
+        }
         ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
 
         // Claim a manual run as soon as its queue is published, before persistence can yield to cron.
@@ -1821,8 +1833,8 @@ const runClientAction = async body => {
         return { status: 200, body: {
             success: true,
             applywizz_id,
-            count: freshJobs.length,
-            message: `Successfully loaded ${freshJobs.length} jobs into queue for ${applywizz_id}!`
+            count: acceptedNewJobs + markedQueuedJobs,
+            message: `Successfully loaded or enabled ${acceptedNewJobs + markedQueuedJobs} jobs for ${applywizz_id}!`
         } };
     } catch (err) {
         sysLog(`ERROR in /api/run-client: ${err.message}`);
@@ -2140,10 +2152,12 @@ cron.schedule('0 2 * * *', async () => {
     const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
     queueState.clear();
     ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-    await syncLiveQueue();
-    await syncMasterBacklog();
-    await terminateJobRun('Daily 2:00 AM IST Hard Stop.');
-    await flushLogs();
+    await runHardCutoff({
+        stopRun: () => terminateJobRun('Daily 2:00 AM IST Hard Stop.'),
+        persistLiveQueue: syncLiveQueue,
+        persistBacklog: syncMasterBacklog,
+        flushLogs
+    });
 }, {
     timezone: 'Asia/Kolkata'
 });

@@ -154,3 +154,22 @@ test('marking a dispatched job processing updates its live queue status', () => 
     queue.setJobStatus(5, 'PROCESSING');
     assert.equal(queue.snapshot().live[0].status, 'PROCESSING');
 });
+
+test('manual cap extension marks matching pending jobs without duplicating processing jobs', () => {
+    const processing = { id: 1, applywizz_id: 'A', url: '/processing', status: 'PROCESSING' };
+    const pending = { id: 2, applywizz_id: 'A', url: '/pending', status: 'COOLDOWN' };
+    const unrelated = { id: 3, applywizz_id: 'B', url: '/pending', status: 'PENDING' };
+    const ordinary = { id: 4, applywizz_id: 'A', url: '/ordinary', status: 'PENDING' };
+    const queue = createJobQueueState({ live: [processing, pending, unrelated, ordinary] });
+
+    assert.equal(queue.markCapOverrides([{ applywizz_id: 'A', url: '/processing' }, { applywizz_id: 'A', url: '/pending' }], 'A'), 1);
+    const intake = queue.ingest([
+        { applywizz_id: 'A', url: '/pending' },
+        { applywizz_id: 'A', url: '/new' }
+    ], { source: 'manual', clientId: 'A', todayCount: 10, extendCap: true });
+    assert.equal(intake.accepted, 1);
+    const { live, backlog } = queue.snapshot();
+    assert.deepEqual(live.map(job => [job.id, job.capOverride]), [[1, undefined], [2, true], [3, undefined], [4, undefined]]);
+    assert.equal([...live, ...backlog].filter(job => job.applywizz_id === 'A' && job.url === '/pending').length, 1);
+    assert.ok(live.some(job => job.url === '/ordinary'), 'unmatched ordinary work remains queued');
+});
