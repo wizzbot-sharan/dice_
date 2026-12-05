@@ -8,30 +8,30 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
     router.get('/api/runs', async (req, res) => {
         try {
             const runs = await queryDB(`
-                SELECT 
-                    r.id,
-                    r.run_id,
-                    r.name,
-                    r.run_type,
-                    r.status,
-                    r.started_at,
-                    r.ended_at,
-                    r.target_date,
-                    COALESCE(j.completed, r.total_completed) as total_completed,
-                    COALESCE(j.failed, r.total_failed) as total_failed
-                FROM dicev2_runs r
-                LEFT JOIN (
-                    SELECT 
-                        run_id,
-                        COUNT(*) FILTER (WHERE status = 'Completed') as completed,
-                        COUNT(*) FILTER (WHERE status != 'Completed') as failed
-                    FROM dicev2_applied_jobs
-                    WHERE run_id IS NOT NULL
-                    GROUP BY run_id
-                ) j ON r.run_id = j.run_id
-                ORDER BY r.started_at DESC
-                LIMIT 50
-            `);
+            SELECT${' '}
+                r.id,
+                r.run_id,
+                r.name,
+                r.run_type,
+                r.status,
+                r.started_at,
+                r.ended_at,
+                r.target_date,
+                COALESCE(j.completed, r.total_completed) as total_completed,
+                COALESCE(j.failed, r.total_failed) as total_failed
+            FROM dicev2_runs r
+            LEFT JOIN (
+                SELECT${' '}
+                    run_id,
+                    COUNT(*) FILTER (WHERE status = 'Completed') as completed,
+                    COUNT(*) FILTER (WHERE status != 'Completed') as failed
+                FROM dicev2_applied_jobs
+                WHERE run_id IS NOT NULL
+                GROUP BY run_id
+            ) j ON r.run_id = j.run_id
+            ORDER BY r.started_at DESC
+            LIMIT 50
+        `);
             res.json(runs);
         } catch (e) {
             res.status(500).json({ error: e.message });
@@ -54,10 +54,10 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
             }
 
             const jobs = await queryDB(`
-                SELECT * FROM dicev2_applied_jobs
-                WHERE applywizz_id = $1 ${timeFilter}
-                ORDER BY time DESC
-            `, params);
+            SELECT * FROM dicev2_applied_jobs
+            WHERE applywizz_id = $1 ${timeFilter}
+            ORDER BY time DESC
+        `, params);
             res.json(jobs);
         } catch (e) {
             res.status(500).json({ error: e.message });
@@ -88,17 +88,17 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
         try {
             await flushLogs();
             const logs = await queryDB(`
-                SELECT * FROM dicev2_logs
-                ORDER BY time DESC
-                LIMIT 500
-            `);
+            SELECT * FROM dicev2_logs
+            ORDER BY time DESC
+            LIMIT 500
+        `);
             res.json(logs);
         } catch (e) {
             res.status(500).json({ error: e.message });
         }
     });
 
-        return router;
+    return router;
 }
 
 module.exports = { createMonitoringRouter };

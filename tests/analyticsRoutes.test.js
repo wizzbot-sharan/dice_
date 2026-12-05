@@ -36,18 +36,24 @@ test('daily analytics preserves JSON rows and passes timezone/date parameters', 
         assert.deepEqual(await response.json(), [{ day: '2026-12-01', count: 3, clients: 2 }]);
     });
     assert.deepEqual(calls[0].params, ['UTC', '2026-12-01', '2026-12-02']);
+    assert.match(calls[0].sql, /^\n {12}SELECT \n {16}TO_CHAR/m);
 });
 
 test('graph-data JSON and XML keep their content types and response formats', async () => {
-    const queryDB = async sql => sql.includes('COUNT(DISTINCT applywizz_id)::int as total_clients')
-        ? [{ total_clients: 0 }]
-        : [];
+    const queryDB = async sql => {
+        if (sql.includes('COUNT(DISTINCT applywizz_id)::int as total_clients')) return [{ total_clients: 1 }];
+        if (sql.includes("TO_CHAR((time AT TIME ZONE 'UTC' AT TIME ZONE $1)")) return [{ day: '2026-12-01', count: 2, clients: 1 }];
+        return [];
+    };
     await withServer(queryDB, async base => {
         const json = await fetch(`${base}/api/analytics/graph-data.json?from=2026-12-01&to=2026-12-01`);
         assert.match(json.headers.get('content-type'), /^application\/json/);
         assert.equal((await json.json()).success, true);
         const xml = await fetch(`${base}/api/analytics/graph-data.xml?from=2026-12-01&to=2026-12-01`);
         assert.match(xml.headers.get('content-type'), /^application\/xml/);
-        assert.match(await xml.text(), /^<\?xml/);
+        assert.equal(xml.status, 200);
+        const body = await xml.text();
+        assert.match(body, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<Analytics/);
+        assert.match(body, /<TotalCompletedJobs>2<\/TotalCompletedJobs>/);
     });
 });

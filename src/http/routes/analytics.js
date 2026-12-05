@@ -18,15 +18,15 @@ function createAnalyticsRouter({ queryDB }) {
             }
 
             const rows = await queryDB(`
-                SELECT 
-                    TO_CHAR((time AT TIME ZONE 'UTC' AT TIME ZONE $1), 'YYYY-MM-DD') as day,
-                    COUNT(*)::int as count,
-                    COUNT(DISTINCT applywizz_id)::int as clients
-                FROM dicev2_applied_jobs
-                WHERE ${timeCondition}
-                GROUP BY day
-                ORDER BY day ASC
-            `, params);
+            SELECT${' '}
+                TO_CHAR((time AT TIME ZONE 'UTC' AT TIME ZONE $1), 'YYYY-MM-DD') as day,
+                COUNT(*)::int as count,
+                COUNT(DISTINCT applywizz_id)::int as clients
+            FROM dicev2_applied_jobs
+            WHERE ${timeCondition}
+            GROUP BY day
+            ORDER BY day ASC
+        `, params);
 
             res.json(rows);
         } catch (err) {
@@ -41,15 +41,15 @@ function createAnalyticsRouter({ queryDB }) {
 
             if (run_id) {
                 const rows = await queryDB(`
-                    SELECT 
-                        EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
-                        COUNT(*)::int as count,
-                        COUNT(DISTINCT applywizz_id)::int as clients
-                    FROM dicev2_applied_jobs
-                    WHERE status = 'Completed' AND run_id = $2
-                    GROUP BY hour
-                    ORDER BY hour ASC
-                `, [tzName, run_id]);
+                SELECT${' '}
+                    EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
+                    COUNT(*)::int as count,
+                    COUNT(DISTINCT applywizz_id)::int as clients
+                FROM dicev2_applied_jobs
+                WHERE status = 'Completed' AND run_id = $2
+                GROUP BY hour
+                ORDER BY hour ASC
+            `, [tzName, run_id]);
 
                 const statsByHour = {};
                 for (const r of rows) {
@@ -85,16 +85,16 @@ function createAnalyticsRouter({ queryDB }) {
             }
 
             const rows = await queryDB(`
-                SELECT 
-                    EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
-                    COUNT(*)::int as count,
-                    COUNT(DISTINCT applywizz_id)::int as clients
-                FROM dicev2_applied_jobs
-                WHERE status = 'Completed'
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1)::date = $2::date
-                GROUP BY hour
-                ORDER BY hour ASC
-            `, [tzName, date]);
+            SELECT${' '}
+                EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
+                COUNT(*)::int as count,
+                COUNT(DISTINCT applywizz_id)::int as clients
+            FROM dicev2_applied_jobs
+            WHERE status = 'Completed'
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1)::date = $2::date
+            GROUP BY hour
+            ORDER BY hour ASC
+        `, [tzName, date]);
 
             const statsByHour = {};
             for (const r of rows) {
@@ -151,17 +151,17 @@ function createAnalyticsRouter({ queryDB }) {
 
             // 1. Daily Histogram Data
             const dailyRows = await queryDB(`
-                SELECT 
-                    TO_CHAR((time AT TIME ZONE 'UTC' AT TIME ZONE $1), 'YYYY-MM-DD') as day,
-                    COUNT(*)::int as count,
-                    COUNT(DISTINCT applywizz_id)::int as clients
-                FROM dicev2_applied_jobs
-                WHERE status = 'Completed'
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) >= $2::timestamp
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) <= $3::timestamp
-                GROUP BY day
-                ORDER BY day ASC
-            `, [tzName, `${fromStr} 00:00:00`, `${toStr} 23:59:59`]);
+            SELECT${' '}
+                TO_CHAR((time AT TIME ZONE 'UTC' AT TIME ZONE $1), 'YYYY-MM-DD') as day,
+                COUNT(*)::int as count,
+                COUNT(DISTINCT applywizz_id)::int as clients
+            FROM dicev2_applied_jobs
+            WHERE status = 'Completed'
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) >= $2::timestamp
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) <= $3::timestamp
+            GROUP BY day
+            ORDER BY day ASC
+        `, [tzName, `${fromStr} 00:00:00`, `${toStr} 23:59:59`]);
 
             const dailyMap = new Map();
             for (const r of dailyRows) {
@@ -200,26 +200,26 @@ function createAnalyticsRouter({ queryDB }) {
 
             // 2. Unique Clients Count across the range
             const totalClientsRow = await queryDB(`
-                SELECT COUNT(DISTINCT applywizz_id)::int as total_clients
-                FROM dicev2_applied_jobs
-                WHERE status = 'Completed'
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) >= $2::timestamp
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) <= $3::timestamp
-            `, [tzName, `${fromStr} 00:00:00`, `${toStr} 23:59:59`]);
+            SELECT COUNT(DISTINCT applywizz_id)::int as total_clients
+            FROM dicev2_applied_jobs
+            WHERE status = 'Completed'
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) >= $2::timestamp
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1) <= $3::timestamp
+        `, [tzName, `${fromStr} 00:00:00`, `${toStr} 23:59:59`]);
             const totalUniqueClients = totalClientsRow[0]?.total_clients || 0;
 
             // 3. Hourly 24-Hour Distribution for targetDate
             const hourlyRows = await queryDB(`
-                SELECT 
-                    EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
-                    COUNT(*)::int as count,
-                    COUNT(DISTINCT applywizz_id)::int as clients
-                FROM dicev2_applied_jobs
-                WHERE status = 'Completed'
-                  AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1)::date = $2::date
-                GROUP BY hour
-                ORDER BY hour ASC
-            `, [tzName, targetDate]);
+            SELECT${' '}
+                EXTRACT(HOUR FROM (time AT TIME ZONE 'UTC' AT TIME ZONE $1))::int as hour,
+                COUNT(*)::int as count,
+                COUNT(DISTINCT applywizz_id)::int as clients
+            FROM dicev2_applied_jobs
+            WHERE status = 'Completed'
+              AND (time AT TIME ZONE 'UTC' AT TIME ZONE $1)::date = $2::date
+            GROUP BY hour
+            ORDER BY hour ASC
+        `, [tzName, targetDate]);
 
             const hourlyMap = {};
             for (const r of hourlyRows) {
@@ -262,33 +262,33 @@ function createAnalyticsRouter({ queryDB }) {
 
             if (format === 'xml') {
                 const xml = `<?xml version="1.0" encoding="UTF-8"?>
-    <Analytics timezone="${tz}" generatedAt="${nowIso}">
-      <Parameters>
-        <From>${fromStr}</From>
-        <To>${toStr}</To>
-        <Date>${targetDate}</Date>
-        <Timezone>${tz}</Timezone>
-      </Parameters>
-      <Summary>
-        <TotalCompletedJobs>${totalCompletedJobs}</TotalCompletedJobs>
-        <TotalUniqueClients>${totalUniqueClients}</TotalUniqueClients>
-        <DailyAverageJobs>${dailyAverageJobs}</DailyAverageJobs>
-        <PeakDay date="${peakDay.date || ''}" completedJobs="${peakDay.completedJobs}" activeClients="${peakDay.activeClients}" />
-      </Summary>
-      <DailyHistogram from="${fromStr}" to="${toStr}" totalDays="${populatedDaily.length}">
-    ${populatedDaily.map(d => `    <Day date="${d.date}">
-          <CompletedJobs>${d.completedJobs}</CompletedJobs>
-          <ActiveClients>${d.activeClients}</ActiveClients>
-        </Day>`).join('\n')}
-      </DailyHistogram>
-      <HourlyDistribution date="${targetDate}" totalJobs="${totalHourlyJobs}">
-        <PeakHour hour="${peakHour.hour}" completedJobs="${peakHour.completedJobs}" activeClients="${peakHour.activeClients}" />
-    ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.timeRange}">
-          <CompletedJobs>${h.completedJobs}</CompletedJobs>
-          <ActiveClients>${h.activeClients}</ActiveClients>
-        </Hour>`).join('\n')}
-      </HourlyDistribution>
-    </Analytics>`;
+<Analytics timezone="${tz}" generatedAt="${nowIso}">
+  <Parameters>
+    <From>${fromStr}</From>
+    <To>${toStr}</To>
+    <Date>${targetDate}</Date>
+    <Timezone>${tz}</Timezone>
+  </Parameters>
+  <Summary>
+    <TotalCompletedJobs>${totalCompletedJobs}</TotalCompletedJobs>
+    <TotalUniqueClients>${totalUniqueClients}</TotalUniqueClients>
+    <DailyAverageJobs>${dailyAverageJobs}</DailyAverageJobs>
+    <PeakDay date="${peakDay.date || ''}" completedJobs="${peakDay.completedJobs}" activeClients="${peakDay.activeClients}" />
+  </Summary>
+  <DailyHistogram from="${fromStr}" to="${toStr}" totalDays="${populatedDaily.length}">
+${populatedDaily.map(d => `    <Day date="${d.date}">
+      <CompletedJobs>${d.completedJobs}</CompletedJobs>
+      <ActiveClients>${d.activeClients}</ActiveClients>
+    </Day>`).join('\n')}
+  </DailyHistogram>
+  <HourlyDistribution date="${targetDate}" totalJobs="${totalHourlyJobs}">
+    <PeakHour hour="${peakHour.hour}" completedJobs="${peakHour.completedJobs}" activeClients="${peakHour.activeClients}" />
+${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.timeRange}">
+      <CompletedJobs>${h.completedJobs}</CompletedJobs>
+      <ActiveClients>${h.activeClients}</ActiveClients>
+    </Hour>`).join('\n')}
+  </HourlyDistribution>
+</Analytics>`;
 
                 res.type('application/xml');
                 return res.send(xml);
@@ -365,56 +365,56 @@ function createAnalyticsRouter({ queryDB }) {
 
             // 2. Client list joined with counts in the date filter
             const clientsRes = await queryDB(`
-                WITH client_jobs AS (
-                    SELECT 
-                        applywizz_id, 
-                        SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) as completed_count,
-                        SUM(CASE WHEN status = 'Completed' AND (reason ILIKE '%zoho%' OR (reason IS NOT NULL AND reason != '')) THEN 1 ELSE 0 END) as zoho_skipped_count,
-                        SUM(CASE WHEN status = 'Completed' AND (reason IS NULL OR reason = '') THEN 1 ELSE 0 END) as clean_completed_count,
-                        SUM(CASE WHEN status = 'Failed' AND (reason ILIKE '%no_apply_button%' OR reason ILIKE '%no apply button%') THEN 1 ELSE 0 END) as preflight_failed_count,
-                        SUM(CASE WHEN status = 'Failed' AND (reason NOT ILIKE '%no_apply_button%' AND reason NOT ILIKE '%no apply button%' OR reason IS NULL) THEN 1 ELSE 0 END) as failed_count
-                    FROM dicev2_applied_jobs
-                    ${timeFilter}
-                    GROUP BY applywizz_id
-                )
-                SELECT 
-                    COALESCE(c.applywizz_id, j.applywizz_id) as applywizz_id,
-                    COALESCE(c.company_email, '') as company_email,
-                    COALESCE(
-                        c.personal_email,
-                        c.raw_payload->>'personal_email',
-                        c.raw_payload->>'email',
-                        ''
-                    ) as personal_email,
-                    COALESCE(cred.selected_email, c.company_email, '') as active_email,
-                    COALESCE(cred.email_type, 'company') as email_type,
-                    CASE WHEN cred.dice_password IS NOT NULL AND cred.dice_password != '' THEN true ELSE false END as has_custom_password,
-                    COALESCE(cred.zoho_connected, false) as zoho_connected,
-                    COALESCE(j.completed_count, 0) as completed_count,
-                    COALESCE(j.zoho_skipped_count, 0) as zoho_skipped_count,
-                    COALESCE(j.clean_completed_count, 0) as clean_completed_count,
-                    COALESCE(j.preflight_failed_count, 0) as preflight_failed_count,
-                    COALESCE(j.failed_count, 0) as failed_count
-                FROM clients_additional_info c
-                FULL OUTER JOIN client_jobs j ON c.applywizz_id = j.applywizz_id
-                LEFT JOIN dicev2_client_credentials cred ON COALESCE(c.applywizz_id, j.applywizz_id) = cred.applywizz_id
-                WHERE COALESCE(c.applywizz_id, j.applywizz_id) IS NOT NULL
-                  AND COALESCE(c.applywizz_id, j.applywizz_id) NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)
-                ORDER BY completed_count DESC, failed_count DESC, applywizz_id ASC
-            `, params);
+            WITH client_jobs AS (
+                SELECT${' '}
+                    applywizz_id,${' '}
+                    SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) as completed_count,
+                    SUM(CASE WHEN status = 'Completed' AND (reason ILIKE '%zoho%' OR (reason IS NOT NULL AND reason != '')) THEN 1 ELSE 0 END) as zoho_skipped_count,
+                    SUM(CASE WHEN status = 'Completed' AND (reason IS NULL OR reason = '') THEN 1 ELSE 0 END) as clean_completed_count,
+                    SUM(CASE WHEN status = 'Failed' AND (reason ILIKE '%no_apply_button%' OR reason ILIKE '%no apply button%') THEN 1 ELSE 0 END) as preflight_failed_count,
+                    SUM(CASE WHEN status = 'Failed' AND (reason NOT ILIKE '%no_apply_button%' AND reason NOT ILIKE '%no apply button%' OR reason IS NULL) THEN 1 ELSE 0 END) as failed_count
+                FROM dicev2_applied_jobs
+                ${timeFilter}
+                GROUP BY applywizz_id
+            )
+            SELECT${' '}
+                COALESCE(c.applywizz_id, j.applywizz_id) as applywizz_id,
+                COALESCE(c.company_email, '') as company_email,
+                COALESCE(
+                    c.personal_email,
+                    c.raw_payload->>'personal_email',
+                    c.raw_payload->>'email',
+                    ''
+                ) as personal_email,
+                COALESCE(cred.selected_email, c.company_email, '') as active_email,
+                COALESCE(cred.email_type, 'company') as email_type,
+                CASE WHEN cred.dice_password IS NOT NULL AND cred.dice_password != '' THEN true ELSE false END as has_custom_password,
+                COALESCE(cred.zoho_connected, false) as zoho_connected,
+                COALESCE(j.completed_count, 0) as completed_count,
+                COALESCE(j.zoho_skipped_count, 0) as zoho_skipped_count,
+                COALESCE(j.clean_completed_count, 0) as clean_completed_count,
+                COALESCE(j.preflight_failed_count, 0) as preflight_failed_count,
+                COALESCE(j.failed_count, 0) as failed_count
+            FROM clients_additional_info c
+            FULL OUTER JOIN client_jobs j ON c.applywizz_id = j.applywizz_id
+            LEFT JOIN dicev2_client_credentials cred ON COALESCE(c.applywizz_id, j.applywizz_id) = cred.applywizz_id
+            WHERE COALESCE(c.applywizz_id, j.applywizz_id) IS NOT NULL
+              AND COALESCE(c.applywizz_id, j.applywizz_id) NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)
+            ORDER BY completed_count DESC, failed_count DESC, applywizz_id ASC
+        `, params);
 
             // 3. Overall Totals
             const totalRes = await queryDB(`
-                SELECT 
-                    COALESCE(COUNT(DISTINCT CASE WHEN status = 'Completed' THEN applywizz_id END), 0) as clients_with_completed,
-                    COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) as total_completed,
-                    COALESCE(SUM(CASE WHEN status = 'Completed' AND (reason ILIKE '%zoho%' OR (reason IS NOT NULL AND reason != '')) THEN 1 ELSE 0 END), 0) as completed_zoho_skipped,
-                    COALESCE(SUM(CASE WHEN status = 'Completed' AND (reason IS NULL OR reason = '') THEN 1 ELSE 0 END), 0) as properly_completed,
-                    COALESCE(SUM(CASE WHEN status = 'Failed' AND (reason ILIKE '%no_apply_button%' OR reason ILIKE '%no apply button%') THEN 1 ELSE 0 END), 0) as total_preflight_failed,
-                    COALESCE(SUM(CASE WHEN status = 'Failed' AND (reason NOT ILIKE '%no_apply_button%' AND reason NOT ILIKE '%no apply button%' OR reason IS NULL) THEN 1 ELSE 0 END), 0) as total_failed
-                FROM dicev2_applied_jobs
-                ${timeFilter}
-            `, params);
+            SELECT${' '}
+                COALESCE(COUNT(DISTINCT CASE WHEN status = 'Completed' THEN applywizz_id END), 0) as clients_with_completed,
+                COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) as total_completed,
+                COALESCE(SUM(CASE WHEN status = 'Completed' AND (reason ILIKE '%zoho%' OR (reason IS NOT NULL AND reason != '')) THEN 1 ELSE 0 END), 0) as completed_zoho_skipped,
+                COALESCE(SUM(CASE WHEN status = 'Completed' AND (reason IS NULL OR reason = '') THEN 1 ELSE 0 END), 0) as properly_completed,
+                COALESCE(SUM(CASE WHEN status = 'Failed' AND (reason ILIKE '%no_apply_button%' OR reason ILIKE '%no apply button%') THEN 1 ELSE 0 END), 0) as total_preflight_failed,
+                COALESCE(SUM(CASE WHEN status = 'Failed' AND (reason NOT ILIKE '%no_apply_button%' AND reason NOT ILIKE '%no apply button%' OR reason IS NULL) THEN 1 ELSE 0 END), 0) as total_failed
+            FROM dicev2_applied_jobs
+            ${timeFilter}
+        `, params);
 
             const totalsRow = totalRes[0] || {};
 
@@ -449,19 +449,19 @@ function createAnalyticsRouter({ queryDB }) {
                 params.push(...filter.params);
             }
             const errors = await queryDB(`
-                SELECT applywizz_id, name, company, url, reason, time 
-                FROM dicev2_applied_jobs
-                ${timeFilter}
-                ORDER BY time DESC
-                LIMIT 500
-            `, params);
+            SELECT applywizz_id, name, company, url, reason, time${' '}
+            FROM dicev2_applied_jobs
+            ${timeFilter}
+            ORDER BY time DESC
+            LIMIT 500
+        `, params);
             res.json(errors);
         } catch (e) {
             res.status(500).json({ error: e.message });
         }
     });
 
-        return router;
+    return router;
 }
 
 module.exports = { createAnalyticsRouter };
