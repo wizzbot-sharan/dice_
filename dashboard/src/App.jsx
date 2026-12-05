@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { classifyRunClientResponse } from './api/runClient.js';
 import {
   format,
   parseISO,
@@ -631,16 +632,19 @@ function App() {
         body: JSON.stringify({ applywizz_id, extend_cap: extendCap })
       });
       const data = await res.json();
-      if (res.ok && data.success) {
+      const result = classifyRunClientResponse(res.status, data);
+      if (result.kind === 'confirm-cap') {
+        setClientToExtendRun({ ...client, completed_count: result.completedCount });
+      } else if (result.kind === 'success') {
         setPurgeToast({
           type: 'success',
-          message: data.message || `Loaded ${data.count} jobs for ${applywizz_id}!`
+          message: result.message || `Loaded ${data.count} jobs for ${applywizz_id}!`
         });
         fetchStats();
       } else {
         setPurgeToast({
           type: 'error',
-          message: data.error || 'Failed to trigger client run'
+          message: result.message || 'Failed to trigger client run'
         });
       }
     } catch (err) {
@@ -2422,14 +2426,14 @@ function App() {
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white tracking-tight">Daily Cap Reached</h3>
+                <h3 className="text-base font-bold text-white tracking-tight">Run Cap Reached</h3>
                 <p className="text-xs text-zinc-400 font-mono mt-0.5">{clientToExtendRun.applywizz_id}</p>
               </div>
             </div>
 
             <div className="text-xs text-zinc-300 space-y-2 mb-6 bg-zinc-900/50 border border-zinc-800/80 p-3.5 rounded-xl">
               <p>
-                <span className="text-amber-400 font-mono font-semibold">{clientToExtendRun.applywizz_id}</span> has already completed <span className="font-bold text-white">{clientToExtendRun.completed_count || 10}</span> jobs today (cap is 10).
+                <span className="text-amber-400 font-mono font-semibold">{clientToExtendRun.applywizz_id}</span> has already completed <span className="font-bold text-white">{clientToExtendRun.completed_count ?? 10}</span> jobs this 5 PM–2 AM run (cap is 10).
               </p>
               <p className="text-zinc-400">
                 Do you want to extend their cap and queue their unapplied scraped jobs anyway?
