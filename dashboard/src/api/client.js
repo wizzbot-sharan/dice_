@@ -13,7 +13,10 @@ export async function requestJson(url, options = {}, fetchImpl = globalThis.fetc
 
   if (!response.ok) {
     const message = data?.error || data?.message || response.statusText || `Request failed (${response.status})`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
 
   return data;
