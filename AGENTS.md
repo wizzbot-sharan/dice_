@@ -2,7 +2,7 @@
 
 ## Overview and Architecture
 
-This is a Node.js 20 service for Dice job automation, deployed with Docker on Railway. `worker.js` is the 3,282-line entry point for Express routes, PostgreSQL access, cron scheduling, queue processing, and Playwright browser work. `lib/` holds extracted queue and Microsoft Graph mail helpers; `tests/` tests those helpers. `dashboard/src/` contains the React UI; `dashboard/public/` contains source assets. Vite builds into root `public/`, which Express serves. `scripts/` contains screenshot maintenance utilities; `docs/superpowers/plans/` contains implementation plans. The service also integrates with AWS S3, a Zoho reader service, and Microsoft Graph mail.
+This is a Node.js 20 service for Dice job automation, deployed with Docker on Railway. `worker.js` is the service entry point and owns runtime wiring, PostgreSQL access, queue state, cron scheduling, and Playwright work. `src/automation/` contains queue, schedule, and polling helpers; `src/http/` contains Express app and route modules; `src/integrations/graphMail.js` handles Microsoft Graph mail. `dashboard/src/` contains the React app, API helpers, and feature components; `dashboard/public/` contains source assets. Vite builds into `dashboard/dist/`; Docker copies that build into root `public/`, which Express serves. `tests/` contains backend tests, `scripts/` contains screenshot maintenance utilities, and `docs/` contains plans and project notes. The service also integrates with AWS S3 and Zoho receipt checks.
 
 ## Commands
 
@@ -18,7 +18,7 @@ Root `package.json` defines only `npm test`, a placeholder that exits with an er
 
 ## Patterns and Conventions
 
-Copy the small, documented functions in `lib/queueHelpers.js` and `lib/mailer.js`: dependencies can be injected or mocked, and behavior has focused `node:test` coverage. Avoid copying the broad, coupled structure of `worker.js` or the large `dashboard/src/App.jsx`; extract a focused helper when changing behavior. Backend code uses CommonJS, four-space indentation, camelCase functions, `async`/`await`, and localized `try`/`catch` with logging. Dashboard code uses ES modules, React function components in PascalCase, and mostly two-space indentation. Match the surrounding style; no root formatter or backend lint script is configured.
+Follow focused modules in `src/automation/`, `src/http/`, and `src/integrations/`: dependencies can be injected or mocked, and behavior has focused `node:test` coverage. Avoid copying the broad, coupled structure of `worker.js` or `dashboard/src/App.jsx`; extract a focused helper when changing behavior. Backend code uses CommonJS, four-space indentation, camelCase functions, `async`/`await`, and localized `try`/`catch` with logging. Dashboard code uses ES modules, React function components in PascalCase, and mostly two-space indentation. Match the surrounding style; no root formatter or backend lint script is configured.
 
 ## Safe Changes and Karpathy Coding Rules
 
@@ -26,7 +26,7 @@ Before coding, state assumptions and the observable success criterion; surface u
 
 ## Railway and Configuration
 
-`Dockerfile` installs and builds the dashboard in a Node 20 stage, installs backend packages in a Playwright image, copies the build to `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `ENABLE_MIDNIGHT_FLUSH`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. Check the relevant code path to determine which optional integration needs which names.
+`Dockerfile` builds the dashboard, installs backend packages in a Playwright image, copies `dashboard/dist/` to root `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. The Azure names configure Microsoft Graph mail. Check the relevant code path to determine which optional integration needs which names. Scheduled work runs 5:00 PM–2:00 AM IST; manual and scheduled completions share the per-client cap for the operational run. Manual-only recurring fresh-job polling is client-scoped, then becomes global when scheduled work starts or merges.
 
 ## Known Problem Areas
 

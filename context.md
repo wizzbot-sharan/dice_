@@ -1,24 +1,24 @@
 # Project Context
 
-Updated 2026-12-04. This is a handoff note for the current repository and the queue architecture discussion. Read `AGENTS.md` for contributor rules and `README.md` for operational background.
+Updated 2026-12-05. Read `AGENTS.md` for contribution rules and `README.md` for current operation and API details.
 
 ## Repository at a glance
 
-This is a Node.js/CommonJS Dice job automation backend deployed on Railway through `Dockerfile`. `worker.js` owns Express routes, PostgreSQL queries, cron jobs, in-memory queues, Playwright automation, Zoho checks, and run lifecycle. `lib/queueHelpers.js` contains per-client URL deduplication and cooldown calculations; `lib/mailer.js` contains Microsoft Graph mail formatting and sending. `dashboard/src/App.jsx` is the large React UI. Vite builds it to root `public/`. `scripts/` contains screenshot maintenance commands. Backend tests use `node:test` in `tests/`; `node --test tests/*.test.js` is the real test command. Root `npm test` is a failing placeholder.
+This Node.js/CommonJS Dice automation service runs through the root `Dockerfile` and starts at `worker.js`. That file owns service startup, database initialization and queries, the shared queue runtime, Playwright automation, schedule wiring, and `app.listen()`. Focused helpers live in `src/automation/`; Express setup and route groups live in `src/http/`; Microsoft Graph mail is in `src/integrations/graphMail.js`. The React dashboard is in `dashboard/src/`, including API helpers and feature components. Vite builds to `dashboard/dist/`; Docker copies it into root `public/`. `dashboard/public/` contains source assets.
 
-The queue has a live `jobQueue` and `masterBacklog`. Fresh runs, scheduled merges, 30-minute background polls, and manual client runs ingest jobs. Completion promotes or drops subsequent jobs. Purge, blacklist, and credential updates also mutate both queues. The same rules are repeated across `worker.js`; `lib/queueHelpers.js` covers only fragments. Key current behavior: deduplicate by `(applywizz_id, url)`; at most one live queued job per client; cap at ten completed jobs per day; remove a client's backlog after fatal login; skip cooldown after `no_apply_button`; otherwise use a 20–30 minute cooldown. Processing jobs are allowed to finish after purge or blacklist.
+Backend tests use `node:test` in `tests/`; run them with `node --test tests/*.test.js`. Root `npm test` is a failing placeholder. Dashboard commands are `cd dashboard && npm run lint`, `npm run build`, and `npm run dev`.
 
-## Work completed in this conversation
+## Current operational behavior
 
-- Created root `AGENTS.md` with verified commands, Railway notes, legacy-change rules, and Karpathy coding guidance. It is currently untracked.
-- Added queue deduplication and mail token-rejection tests, plus an HTTP login test. Extracted the login handler from `worker.js` to `lib/dashboardAuth.js` so it can be tested without worker startup. These changes are currently uncommitted. The last full run of `node --test tests/*.test.js` passed 15 tests; the HTTP test needs loopback-port permission in the sandbox.
-- Reviewed architecture and ranked the job queue lifecycle as the top deepening opportunity. A visual report was written to the OS temp directory on 2026-12-04; treat it as an ephemeral artifact.
-- Added intake characterization tests and connected all five intake paths to `lib/jobQueue.js`. Dispatch, cooldown expiry, completion, purge, blacklist, credential updates, and queue clearing now use its transitions. The last full suite run passed 42 tests. A separate code review found no confirmed behavior regression; its backlog-copy performance concern was fixed. The worker still stores the queue arrays and client flags between transitions; live database and browser behavior has not been exercised.
+Scheduled automation runs 5:00 PM–2:00 AM IST on the days configured by `CRON_SCHEDULE`. A run spanning midnight stays within the same operational cycle. Scheduled and manual application completions share a per-client limit of 10 for that run; **Extend Cap & Run** is the explicit manual override. A manual client run queues only that client's unapplied scraped jobs. Its recurring 30-minute fresh-job poll is scoped to that client until scheduled work starts or merges, which switches later polls to global scope. Manual requests do not narrow an already global poll.
 
-## Agreed direction
+The dashboard retains run controls, client runs, queue and client purging, blacklist/restore, credential edits, client sync, scraped-job archiving, analytics, logs, errors, application history, and screenshot views. Microsoft Graph mail, initial Zoho prechecks, detached receipt polling, S3 screenshots, and the public applications API remain in the service.
 
-Preserve all current behavior while deepening the queue lifecycle in staged, testable changes. Include all five intake paths, job completion, and later purge, blacklist, and credential updates. The queue module should own in-memory queue state and transition decisions. `worker.js` retains database writes, browser work, timers, HTTP handling, and other external effects. Add characterization tests before each move; review and verify each stage. No implementation of this queue refactor has begun.
+## Source map and data
 
-## Guardrails and unknowns
+- `src/automation/jobQueue.js` and `queueHelpers.js` implement queue transitions and deduplication; `jobSource.js`, `pollScope.js`, `pollLifecycle.js`, and `schedule.js` handle fresh-job queries and run/poll timing.
+- `src/http/app.js` mounts the app; route modules under `src/http/routes/` serve applications, analytics, monitoring, and retained controls. `src/http/dashboardAuth.js` contains the login handler.
+- `worker.js` remains the sole runtime owner of mutable queue state and the only application listener.
+- Queue and history tables include `dicev2_live_queue`, `dicev2_master_backlog`, `dicev2_applied_jobs`, and `dicev2_client_counters`. Other retained tables include `dice_scraped_jobs`, `dice_archived_jobs`, `dicev2_blacklisted_clients`, `dicev2_client_credentials`, and `trigger_client`.
 
-Never edit `.env` or secrets, never alter shipped schema statements/migrations, and ask before adding dependencies. Avoid unrelated cleanup in `worker.js`. Railway configuration outside this repository and live database behavior have not been verified. The implementation plan is `docs/superpowers/plans/2026-12-04-job-queue-lifecycle.md`.
+Do not change shipped schema SQL, `.env` or secrets, or add dependencies without approval. Railway settings and live database/browser behavior are not verifiable from this repository alone.
