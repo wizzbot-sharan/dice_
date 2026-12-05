@@ -49,3 +49,11 @@ test('dispatch handoff uses in-memory cap when the manual DB count was lower', (
     assert.equal(nextJob?.capOverride, true);
     assert.deepEqual(dispatchState.snapshot().backlog, []);
 });
+
+test('scheduled merge early returns hand off existing queues to persistence and dispatch', () => {
+    const source = workerSection('async function startJobRun(isFresh = true)', "sysLog('=== STARTING SCHEDULED JOB RUN (FRESH MODE) ===')");
+    const earlyReturnBranches = source.slice(0, source.indexOf('const clientsToPrecheck'));
+
+    assert.equal((earlyReturnBranches.match(/await completeScheduledMerge\(/g) || []).length, 2);
+    assert.match(source, /const scheduledRunId = pollLifecycle\.claimScheduled\(\)/);
+});

@@ -173,3 +173,14 @@ test('manual cap extension marks matching pending jobs without duplicating proce
     assert.equal([...live, ...backlog].filter(job => job.applywizz_id === 'A' && job.url === '/pending').length, 1);
     assert.ok(live.some(job => job.url === '/ordinary'), 'unmatched ordinary work remains queued');
 });
+
+test('manual cap extension promotes an already queued override when the client has no live job', () => {
+    const queued = { id: 1, applywizz_id: 'A', url: '/older', status: 'PENDING' };
+    const queue = createJobQueueState({ backlog: [queued], successCounts: { A: 10 } });
+
+    assert.equal(queue.markCapOverrides([{ applywizz_id: 'A', url: '/older' }], 'A'), 1);
+    const next = queue.nextDispatchable({ activeUsers: new Set(), activeWorkers: 0, maxWorkers: 10 });
+
+    assert.equal(next, queued);
+    assert.deepEqual(queue.snapshot(), { live: [queued], backlog: [] });
+});

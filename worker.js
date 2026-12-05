@@ -19,6 +19,7 @@ const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 const { runHardCutoff } = require('./src/automation/hardCutoff');
+const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -1257,7 +1258,7 @@ async function startJobRun(isFresh = true) {
     const isAlreadyRunning = isRunActive || jobQueue.length > 0 || masterBacklog.length > 0;
 
     if (isAlreadyRunning) {
-        pollLifecycle.claimScheduled();
+        const scheduledRunId = pollLifecycle.claimScheduled();
         sysLog('=== SCHEDULED CRON FIRED (MERGE MODE) ===');
         sysLog('Automation is currently active with early triggered clients. Merging remaining clients...');
 
@@ -1280,6 +1281,13 @@ async function startJobRun(isFresh = true) {
 
         if (rawJobs.length === 0) {
             sysLog('[MERGE] No remaining clients or fresh jobs to merge. Continuing with current active queues.');
+            await completeScheduledMerge({
+                runId: scheduledRunId, lifecycle: pollLifecycle,
+                persistBacklog: syncMasterBacklog, persistLiveQueue: syncLiveQueue,
+                ensureDailyRun: getOrCreateDailyRun, ensureBrowserOpen,
+                hasPendingJobs: () => jobQueue.some(job => job.status === 'PENDING'),
+                dispatch: checkQueue
+            });
             return;
         }
 
@@ -1289,6 +1297,13 @@ async function startJobRun(isFresh = true) {
 
         if (newJobs.length === 0) {
             sysLog('[MERGE] All remaining jobs are already in memory. Continuing.');
+            await completeScheduledMerge({
+                runId: scheduledRunId, lifecycle: pollLifecycle,
+                persistBacklog: syncMasterBacklog, persistLiveQueue: syncLiveQueue,
+                ensureDailyRun: getOrCreateDailyRun, ensureBrowserOpen,
+                hasPendingJobs: () => jobQueue.some(job => job.status === 'PENDING'),
+                dispatch: checkQueue
+            });
             return;
         }
 

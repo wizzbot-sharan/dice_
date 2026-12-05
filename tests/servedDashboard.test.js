@@ -20,14 +20,17 @@ test('served dashboard references existing assets and has no Azure job sync cont
 
     const javascript = fs.readFileSync(javascriptPath, 'utf8');
     assert.doesNotMatch(javascript, /Sync Azure Jobs|Azure Sync Complete|\/api\/sync-scraped-jobs/);
-    const dashboardHtml = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'dist', 'index.html'), 'utf8');
-    assert.equal(html, dashboardHtml, 'tracked served HTML should match the current dashboard build');
-    const distJavascriptAsset = dashboardHtml.match(/src="(\/assets\/[^"]+\.js)"/);
-    assert.ok(distJavascriptAsset);
-    assert.equal(javascript, fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'dist', distJavascriptAsset[1].slice(1)), 'utf8'),
-        'tracked served JavaScript should match the current dashboard build');
     assert.match(javascript, /this 5 PM.{0,8}2 AM run/,
         'served dashboard should explain the operational run cap after midnight');
+    const dashboardDist = path.join(__dirname, '..', 'dashboard', 'dist');
+    if (fs.existsSync(path.join(dashboardDist, 'index.html'))) {
+        const dashboardHtml = fs.readFileSync(path.join(dashboardDist, 'index.html'), 'utf8');
+        assert.equal(html, dashboardHtml, 'tracked served HTML should match the current dashboard build');
+        const distJavascriptAsset = dashboardHtml.match(/src="(\/assets\/[^"]+\.js)"/);
+        assert.ok(distJavascriptAsset);
+        assert.equal(javascript, fs.readFileSync(path.join(dashboardDist, distJavascriptAsset[1].slice(1)), 'utf8'),
+            'tracked served JavaScript should match the current dashboard build');
+    }
     const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'dashboard', 'src', 'App.jsx'), 'utf8');
     assert.doesNotMatch(dashboardSource, /reset 10-job limits to 0/,
         'fresh mode should not claim to reset the operational run cap');

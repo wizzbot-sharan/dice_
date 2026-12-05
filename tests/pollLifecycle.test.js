@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPollLifecycle } = require('../src/automation/pollLifecycle');
+const { completeScheduledMerge } = require('../src/automation/scheduledMergeHandoff');
 
 function createFakeTimers() {
     const timers = [];
@@ -43,6 +44,42 @@ test('scheduled merge invalidates an in-flight scoped poll without changing the 
     assert.equal(accepted, false);
     assert.equal(ingested, false);
     assert.equal(lifecycle.currentScope(), null);
+});
+
+test('scheduled merge early return takes over dispatch after scoped poll persistence becomes stale', async () => {
+    const fake = createFakeTimers();
+    const lifecycle = createPollLifecycle({ setIntervalFn: fake.setInterval, clearIntervalFn: fake.clearInterval, onPoll() {} });
+    const runId = lifecycle.claimManual('client-1');
+    const pollToken = lifecycle.currentPollToken();
+    let resumePollPersistence;
+    const calls = [];
+    const poll = (async () => {
+        calls.push('poll-persist-start');
+        await new Promise(resolve => { resumePollPersistence = resolve; });
+        if (!lifecycle.isCurrentPoll(runId, pollToken)) return;
+        calls.push('stale-poll-dispatch');
+    })();
+
+    assert.equal(lifecycle.claimScheduled(), runId);
+    await completeScheduledMerge({
+        runId,
+        lifecycle,
+        persistBacklog: async () => calls.push('merge-persist-backlog'),
+        persistLiveQueue: async () => calls.push('merge-persist-live'),
+        ensureDailyRun: async () => calls.push('merge-run'),
+        ensureBrowserOpen: async () => calls.push('merge-browser'),
+        hasPendingJobs: () => true,
+        dispatch: () => calls.push('merge-dispatch')
+    });
+    resumePollPersistence();
+    await poll;
+
+    assert.equal(lifecycle.isCurrent(runId), true);
+    assert.equal(lifecycle.currentScope(), null);
+    assert.deepEqual(calls, [
+        'poll-persist-start', 'merge-persist-backlog', 'merge-persist-live',
+        'merge-run', 'merge-browser', 'merge-dispatch'
+    ]);
 });
 
 test('widening poll scope resets consecutive empty results', () => {

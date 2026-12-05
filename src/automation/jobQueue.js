@@ -26,6 +26,12 @@ function createJobQueueState({
                     marked++;
                 }
             }
+            if (!liveJobs.some(job => job.applywizz_id === clientId)) {
+                const overrideIndex = backlogJobs.findIndex(job =>
+                    job.applywizz_id === clientId && job.capOverride === true && job.status !== 'PROCESSING'
+                );
+                if (overrideIndex !== -1) liveJobs.push(backlogJobs.splice(overrideIndex, 1)[0]);
+            }
             return marked;
         },
         purgeClient(id) {
