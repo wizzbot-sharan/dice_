@@ -14,6 +14,7 @@ const { createApplicationsRouter } = require('./src/http/routes/applications');
 const { createAnalyticsRouter } = require('./src/http/routes/analytics');
 const { createMonitoringRouter } = require('./src/http/routes/monitoring');
 const { createControlsRouter } = require('./src/http/routes/controls');
+const { createApp } = require('./src/http/app');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
@@ -1390,50 +1391,8 @@ async function startJobRun(isFresh = true) {
 }
 
 // --- EXPRESS DASHBOARD SERVER ---
-const express = require('express');
-const cors = require('cors');
-const app = express();
-app.use(cors());
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
-
-app.post('/api/auth/login', createLoginHandler());
-// Public Applications API for the Ticketing tool (ported from the FastAPI "Dice" service).
-app.use(createApplicationsRouter({ queryDB }));
-
-app.post('/api/auth/login', async (req, res) => {
-    try {
-        const { username, password } = req.body || {};
-        const expectedUser = (process.env.DASHBOARD_USERNAME || 'admin').trim();
-        const expectedPass = (process.env.DASHBOARD_PASSWORD || 'applywizz2026').trim();
-        const inputUser = (username ? String(username) : '').trim();
-        const inputPass = (password ? String(password) : '').trim();
-
-        if (inputUser === expectedUser && inputPass === expectedPass) {
-            return res.json({ success: true, token: 'applywizz-session-token' });
-        }
-        return res.status(401).json({ error: 'Invalid username or password' });
-    } catch (e) {
-        res.status(500).json({ error: e.message });
-    }
-});
-
-app.use(createAnalyticsRouter({ queryDB }));
-app.use(createMonitoringRouter({
-    queryDB,
-    flushLogs,
-    loadScreenshot: async (screenshot) => {
-        const s3Prefix = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/`;
-        let key = screenshot;
-        if (key.startsWith(s3Prefix)) key = decodeURI(key.slice(s3Prefix.length));
-        if (!s3 || !process.env.AWS_BUCKET_NAME) return { status: 500, body: 'S3 client not configured' };
-        const result = await s3.send(new GetObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: key }));
-        return { contentType: result.ContentType || 'image/png', contentLength: result.ContentLength, body: result.Body };
-    }
-}));
-
 // Purge the entire Master Backlog and Job Queue from RAM instantly
-app.post('/api/purge-queue', async (req, res) => {
+const purgeQueueAction = async () => {
     try {
         const deletedCount = masterBacklog.length + jobQueue.length;
         const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
@@ -1442,18 +1401,18 @@ app.post('/api/purge-queue', async (req, res) => {
         pollLifecycle.stop();
         isRunActive = false;
         sysLog(`Queue manually purged via Dashboard API. Cleared ${deletedCount} items from memory.`);
-        res.json({ message: 'Queue Purged Successfully', cleared: deletedCount });
+        return { status: 200, body: { message: 'Queue Purged Successfully', cleared: deletedCount } };
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        return { status: 500, body: { error: err.message } };
     }
-});
+};
 
 // Purge single client's backlog and live queue from RAM and DB
-const purgeClientHandler = async (req, res) => {
+const purgeClientAction = async body => {
     try {
-        const { applywizz_id } = req.body || {};
+        const { applywizz_id } = body || {};
         if (!applywizz_id) {
-            return res.status(400).json({ error: 'applywizz_id is required' });
+            return { status: 400, body: { error: 'applywizz_id is required' } };
         }
 
         // 1. Mark in memory immediately
@@ -1481,22 +1440,22 @@ const purgeClientHandler = async (req, res) => {
         const totalCleared = clearedRamBacklog + clearedRamQueue;
         sysLog(`Purged client [${applywizz_id}] from active run queues & marked as purged in trigger_client. Cleared ${clearedRamBacklog} backlog & ${clearedRamQueue} queued jobs.`);
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             applywizz_id,
             cleared_backlog: clearedRamBacklog,
             cleared_queue: clearedRamQueue,
             total_cleared: totalCleared,
             message: `Successfully purged ${totalCleared} jobs for ${applywizz_id}`
-        });
+        } };
     } catch (err) {
-        sysLog(`ERROR purging client [${req.body?.applywizz_id}]: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        sysLog(`ERROR purging client [${body?.applywizz_id}]: ${err.message}`);
+        return { status: 500, body: { error: err.message } };
     }
 };
 
 // --- BLACKLIST MANAGEMENT ENDPOINTS ---
-const listBlacklistedClientsHandler = async (req, res) => {
+const listBlacklistedClientsAction = async () => {
     try {
         const rows = await queryDB(`
             SELECT 
@@ -1508,18 +1467,18 @@ const listBlacklistedClientsHandler = async (req, res) => {
             LEFT JOIN clients_additional_info c ON b.applywizz_id = c.applywizz_id
             ORDER BY b.created_at DESC
         `);
-        res.json(rows);
+        return { status: 200, body: rows };
     } catch (err) {
         sysLog(`ERROR fetching blacklisted clients: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        return { status: 500, body: { error: err.message } };
     }
 };
 
-const blacklistClientHandler = async (req, res) => {
+const blacklistClientAction = async body => {
     try {
-        const { applywizz_id, reason = 'Manually excluded' } = req.body || {};
+        const { applywizz_id, reason = 'Manually excluded' } = body || {};
         if (!applywizz_id) {
-            return res.status(400).json({ error: 'applywizz_id is required' });
+            return { status: 400, body: { error: 'applywizz_id is required' } };
         }
 
         // 1. Insert into database
@@ -1546,24 +1505,23 @@ const blacklistClientHandler = async (req, res) => {
 
         sysLog(`[BLACKLIST] Client [${applywizz_id}] has been BLACKLISTED. Removed ${clearedRamBacklog} backlog & ${clearedRamQueue} queued jobs.`);
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             applywizz_id,
             cleared_backlog: clearedRamBacklog,
             cleared_queue: clearedRamQueue,
             message: `Client ${applywizz_id} blacklisted successfully. Evicted from pending queues.`
-        });
+        } };
     } catch (err) {
-        sysLog(`ERROR blacklisting client [${req.body?.applywizz_id}]: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        sysLog(`ERROR blacklisting client [${body?.applywizz_id}]: ${err.message}`);
+        return { status: 500, body: { error: err.message } };
     }
 };
 
-const restoreClientHandler = async (req, res) => {
+const restoreClientAction = async applywizz_id => {
     try {
-        const { applywizz_id } = req.params;
         if (!applywizz_id) {
-            return res.status(400).json({ error: 'applywizz_id is required' });
+            return { status: 400, body: { error: 'applywizz_id is required' } };
         }
 
         // 1. Remove from database
@@ -1574,23 +1532,23 @@ const restoreClientHandler = async (req, res) => {
 
         sysLog(`[BLACKLIST] Client [${applywizz_id}] has been RESTORED from blacklist.`);
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             applywizz_id,
             message: `Client ${applywizz_id} restored from blacklist successfully.`
-        });
+        } };
     } catch (err) {
-        sysLog(`ERROR restoring client [${req.params?.applywizz_id}]: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        sysLog(`ERROR restoring client [${applywizz_id}]: ${err.message}`);
+        return { status: 500, body: { error: err.message } };
     }
 };
 
 // --- CLIENT CREDENTIALS OVERRIDES ---
-const saveClientCredentialsHandler = async (req, res) => {
+const saveClientCredentialsAction = async body => {
     try {
-        const { applywizz_id, selected_email, email_type, dice_password } = req.body || {};
+        const { applywizz_id, selected_email, email_type, dice_password } = body || {};
         if (!applywizz_id || !selected_email) {
-            return res.status(400).json({ error: 'applywizz_id and selected_email are required.' });
+            return { status: 400, body: { error: 'applywizz_id and selected_email are required.' } };
         }
 
         const cleanEmail = selected_email.trim();
@@ -1658,7 +1616,7 @@ const saveClientCredentialsHandler = async (req, res) => {
 
         sysLog(`[CREDENTIALS] Updated credentials for [${applywizz_id}]: ${cleanEmail} (${cleanType}), Custom Password: ${cleanPassword ? 'Yes' : 'No'}, Zoho: ${isZohoConnected}, Queued jobs updated: ${updatedCount}`);
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             client: {
                 applywizz_id,
@@ -1667,18 +1625,17 @@ const saveClientCredentialsHandler = async (req, res) => {
                 has_custom_password: !!cleanPassword,
                 zoho_connected: isZohoConnected
             }
-        });
+        } };
     } catch (err) {
-        sysLog(`[CREDENTIALS ERROR] Failed to save credentials for [${req.body?.applywizz_id}]: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        sysLog(`[CREDENTIALS ERROR] Failed to save credentials for [${body?.applywizz_id}]: ${err.message}`);
+        return { status: 500, body: { error: err.message } };
     }
 };
 
-const resetClientCredentialsHandler = async (req, res) => {
+const resetClientCredentialsAction = async applywizz_id => {
     try {
-        const { applywizz_id } = req.params;
         if (!applywizz_id) {
-            return res.status(400).json({ error: 'applywizz_id is required' });
+            return { status: 400, body: { error: 'applywizz_id is required' } };
         }
 
         // 1. Delete override from DB
@@ -1721,7 +1678,7 @@ const resetClientCredentialsHandler = async (req, res) => {
 
         sysLog(`[CREDENTIALS] Reset credentials for [${applywizz_id}] back to default company email.`);
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             client: {
                 applywizz_id,
@@ -1730,54 +1687,35 @@ const resetClientCredentialsHandler = async (req, res) => {
                 has_custom_password: false,
                 zoho_connected: isZohoConnected
             }
-        });
+        } };
     } catch (err) {
-        sysLog(`[CREDENTIALS ERROR] Failed to reset credentials for [${req.params?.applywizz_id}]: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        sysLog(`[CREDENTIALS ERROR] Failed to reset credentials for [${applywizz_id}]: ${err.message}`);
+        return { status: 500, body: { error: err.message } };
     }
 };
 
-function captureControlAction(handler, makeRequest = value => ({ body: value })) {
-    return async input => {
-        let status = 200;
-        let body;
-        const res = {
-            status(code) {
-                status = code;
-                return this;
-            },
-            json(value) {
-                body = value;
-                return this;
-            }
-        };
-        await handler(makeRequest(input), res);
-        return { status, body };
-    };
-}
-
 // Run single client on-demand (loads unapplied scraped jobs into masterBacklog and triggers worker)
-const runClientHandler = async (req, res) => {
+const runClientAction = async body => {
     try {
-        const { applywizz_id, extend_cap } = req.body || {};
+        const { applywizz_id, extend_cap } = body || {};
         if (!applywizz_id) {
-            return res.status(400).json({ error: 'applywizz_id is required' });
+            return { status: 400, body: { error: 'applywizz_id is required' } };
         }
 
         if (blacklistedClients.has(applywizz_id)) {
-            return res.status(400).json({
+            return { status: 400, body: {
                 error: `Client ${applywizz_id} is currently blacklisted. Please restore the client before running.`
-            });
+            } };
         }
 
         const todayCount = await getTodayClientCompletedCount(applywizz_id);
         clientSuccessCounts[applywizz_id] = Math.max(clientSuccessCounts[applywizz_id] || 0, todayCount);
         if (todayCount >= 10 && !extend_cap) {
-            return res.status(400).json({
+            return { status: 400, body: {
                 error: `Client ${applywizz_id} has already reached 10 completed applications today.`,
                 requires_confirmation: true,
                 completed_count: todayCount
-            });
+            } };
         }
 
         // Un-purge in memory if previously purged
@@ -1803,11 +1741,11 @@ const runClientHandler = async (req, res) => {
         `, [applywizz_id]);
 
         if (jobs.length === 0) {
-            return res.json({
+            return { status: 200, body: {
                 success: true,
                 count: 0,
                 message: `No new unapplied scraped jobs found in the last 24 hours for ${applywizz_id}.`
-            });
+            } };
         }
 
         // Deduplicate against active queues per (applywizz_id, url)
@@ -1817,11 +1755,11 @@ const runClientHandler = async (req, res) => {
         const freshJobs = unqueuedJobs.slice(0, remainingQuota);
 
         if (freshJobs.length === 0) {
-            return res.json({
+            return { status: 200, body: {
                 success: true,
                 count: 0,
                 message: `All ${jobs.length} jobs are already queued in the active backlog.`
-            });
+            } };
         }
 
         // Zoho connection precheck
@@ -1841,15 +1779,15 @@ const runClientHandler = async (req, res) => {
         isRunActive = true;
         await syncMasterBacklog();
         if (!pollLifecycle.isCurrent(manualRunId)) {
-            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
         }
         await syncLiveQueue();
         if (!pollLifecycle.isCurrent(manualRunId)) {
-            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
         }
         await getOrCreateDailyRun();
         if (!pollLifecycle.isCurrent(manualRunId)) {
-            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
         }
 
         // Wake up automation engine if idle
@@ -1858,7 +1796,7 @@ const runClientHandler = async (req, res) => {
             isBrowserIdleClosed = false;
             consecutiveEmptyPolls = 0;
         })) {
-            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
         }
 
         if (!globalBrowser) {
@@ -1867,55 +1805,45 @@ const runClientHandler = async (req, res) => {
             const launchedBrowser = await chromium.launch({ headless: isHeadless });
             if (!pollLifecycle.isCurrent(manualRunId)) {
                 await launchedBrowser.close().catch(() => { });
-                return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+                return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
             }
             globalBrowser = launchedBrowser;
         }
 
         if (!pollLifecycle.isCurrent(manualRunId)) {
-            return res.status(409).json({ error: 'Manual run was stopped before startup completed.' });
+            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
         }
         if (!cooldownTimer) startCooldownEngine();
         checkQueue();
 
-        res.json({
+        return { status: 200, body: {
             success: true,
             applywizz_id,
             count: freshJobs.length,
             message: `Successfully loaded ${freshJobs.length} jobs into queue for ${applywizz_id}!`
-        });
+        } };
     } catch (err) {
         sysLog(`ERROR in /api/run-client: ${err.message}`);
-        res.status(500).json({ error: err.message });
+        return { status: 500, body: { error: err.message } };
     }
 };
 
-app.use(createControlsRouter({ actions: {
-    purgeClient: captureControlAction(purgeClientHandler),
-    listBlacklistedClients: captureControlAction(listBlacklistedClientsHandler, () => ({})),
-    blacklistClient: captureControlAction(blacklistClientHandler),
-    restoreClient: captureControlAction(restoreClientHandler, applywizz_id => ({ params: { applywizz_id } })),
-    saveClientCredentials: captureControlAction(saveClientCredentialsHandler),
-    resetClientCredentials: captureControlAction(resetClientCredentialsHandler, applywizz_id => ({ params: { applywizz_id } })),
-    runClient: captureControlAction(runClientHandler)
-} }));
-
-app.post('/api/trigger', express.json(), async (req, res) => {
+const triggerRunAction = async body => {
     try {
         if (jobQueue.length > 0 || masterBacklog.length > 0) {
-            return res.status(400).json({ error: 'A job run is already currently active.' });
+            return { status: 400, body: { error: 'A job run is already currently active.' } };
         }
-        const isFresh = req.body && req.body.mode === 'fresh';
+        const isFresh = body && body.mode === 'fresh';
         sysLog(`Manual trigger activated via Dashboard. Mode: ${isFresh ? 'FRESH' : 'RESUME'}`);
 
         // Fire and forget so we don't hold the HTTP request open for hours
         startJobRun(isFresh).catch(err => sysLog(`MANUAL RUN ERROR: ${err.message}`));
 
-        res.json({ message: 'Automation started successfully.' });
+        return { status: 200, body: { message: 'Automation started successfully.' } };
     } catch (e) {
-        res.status(500).json({ error: e.message });
+        return { status: 500, body: { error: e.message } };
     }
-});
+};
 
 
 async function upsertTable(tableName, dataObj) {
@@ -2046,14 +1974,14 @@ async function syncClientsTask() {
     }
 }
 
-app.post('/api/sync-clients', async (req, res) => {
+const syncClientsAction = async () => {
     sysLog('Client Sync activated via Dashboard.');
     syncClientsTask().catch(err => sysLog(`SYNC RUN ERROR: ${err.message}`));
-    res.json({ message: 'Sync started successfully.' });
-});
+    return { status: 200, body: { message: 'Sync started successfully.' } };
+};
 
 // --- SCRAPED JOBS ARCHIVER ---
-app.get('/api/archive-summary', async (req, res) => {
+const archiveSummaryAction = async () => {
     try {
         const olderCountRes = await queryDB(`
             SELECT COUNT(*) as count 
@@ -2063,20 +1991,20 @@ app.get('/api/archive-summary', async (req, res) => {
         const totalScrapedRes = await queryDB(`SELECT COUNT(*) as count FROM dice_scraped_jobs`);
         const totalArchivedRes = await queryDB(`SELECT COUNT(*) as count FROM dice_archived_jobs`);
 
-        res.json({
+        return { status: 200, body: {
             countOlderThan24h: parseInt(olderCountRes[0]?.count || 0, 10),
             totalScraped: parseInt(totalScrapedRes[0]?.count || 0, 10),
             totalArchived: parseInt(totalArchivedRes[0]?.count || 0, 10),
             isArchiving: isArchivingInProgress
-        });
+        } };
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        return { status: 500, body: { error: err.message } };
     }
-});
+};
 
-app.post('/api/archive-scraped-jobs', async (req, res) => {
+const archiveScrapedJobsAction = async () => {
     if (isArchivingInProgress) {
-        return res.status(409).json({ error: 'Job archiving is already in progress.' });
+        return { status: 409, body: { error: 'Job archiving is already in progress.' } };
     }
 
     isArchivingInProgress = true;
@@ -2146,22 +2074,53 @@ app.post('/api/archive-scraped-jobs', async (req, res) => {
         const durationSeconds = ((Date.now() - startTime) / 1000).toFixed(1);
         sysLog(`[ARCHIVE] Completed! Successfully archived ${totalMoved} jobs in ${durationSeconds}s.`);
 
-        return res.json({
+        return { status: 200, body: {
             success: true,
             archived_count: totalMoved,
             duration_seconds: durationSeconds,
             message: `Successfully moved ${totalMoved} jobs from dice_scraped_jobs to dice_archived_jobs.`
-        });
+        } };
     } catch (err) {
         sysLog(`[ARCHIVE] Error during archive process: ${err.message}`);
-        return res.status(500).json({ error: err.message });
+        return { status: 500, body: { error: err.message } };
     } finally {
         isArchivingInProgress = false;
     }
-});
+};
 
-app.use((req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+const controlsRouter = createControlsRouter({ actions: {
+    purgeQueue: purgeQueueAction,
+    purgeClient: purgeClientAction,
+    listBlacklistedClients: listBlacklistedClientsAction,
+    blacklistClient: blacklistClientAction,
+    restoreClient: restoreClientAction,
+    saveClientCredentials: saveClientCredentialsAction,
+    resetClientCredentials: resetClientCredentialsAction,
+    runClient: runClientAction,
+    triggerRun: triggerRunAction,
+    syncClients: syncClientsAction,
+    archiveSummary: archiveSummaryAction,
+    archiveScrapedJobs: archiveScrapedJobsAction
+} });
+
+const app = createApp({
+    loginHandler: createLoginHandler(),
+    applicationsRouter: createApplicationsRouter({ queryDB }),
+    analyticsRouter: createAnalyticsRouter({ queryDB }),
+    monitoringRouter: createMonitoringRouter({
+        queryDB,
+        flushLogs,
+        loadScreenshot: async (screenshot) => {
+            const s3Prefix = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/`;
+            let key = screenshot;
+            if (key.startsWith(s3Prefix)) key = decodeURI(key.slice(s3Prefix.length));
+            if (!s3 || !process.env.AWS_BUCKET_NAME) return { status: 500, body: 'S3 client not configured' };
+            const result = await s3.send(new GetObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: key }));
+            return { contentType: result.ContentType || 'image/png', contentLength: result.ContentLength, body: result.Body };
+        }
+    }),
+    controlsRouter,
+    publicDir: path.join(__dirname, 'public')
 });
 
 const PORT = process.env.PORT || 3000;

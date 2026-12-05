@@ -92,3 +92,56 @@ test('blacklist and credential controls retain their methods and paths', async (
         'saveClientCredentials', 'resetClientCredentials'
     ]);
 });
+
+test('maintenance controls preserve their methods, statuses, and action bodies', async () => {
+    const expected = {
+        triggerRun: { status: 200, body: { message: 'Automation started successfully.' } },
+        purgeQueue: { status: 200, body: { message: 'Queue Purged Successfully', cleared: 4 } },
+        syncClients: { status: 200, body: { message: 'Sync started successfully.' } },
+        archiveSummary: { status: 200, body: { countOlderThan24h: 5, totalScraped: 8, totalArchived: 2, isArchiving: false } },
+        archiveScrapedJobs: { status: 409, body: { error: 'Job archiving is already in progress.' } }
+    };
+    const calls = [];
+    const actions = Object.fromEntries(Object.entries(expected).map(([name, result]) => [name, async input => {
+        calls.push([name, input]);
+        return result;
+    }]));
+
+    await withServer(actions, async base => {
+        const requests = [
+            ['POST', '/api/trigger', 'triggerRun', { mode: 'fresh' }],
+            ['POST', '/api/purge-queue', 'purgeQueue'],
+            ['POST', '/api/sync-clients', 'syncClients'],
+            ['GET', '/api/archive-summary', 'archiveSummary'],
+            ['POST', '/api/archive-scraped-jobs', 'archiveScrapedJobs']
+        ];
+
+        for (const [method, route, name, body] of requests) {
+            const response = await fetch(`${base}${route}`, {
+                method,
+                ...(body ? {
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body)
+                } : {})
+            });
+            assert.equal(response.status, expected[name].status, `${method} ${route}`);
+            assert.deepEqual(await response.json(), expected[name].body);
+        }
+    });
+
+    assert.deepEqual(calls, [
+        ['triggerRun', { mode: 'fresh' }],
+        ['purgeQueue', undefined],
+        ['syncClients', undefined],
+        ['archiveSummary', undefined],
+        ['archiveScrapedJobs', undefined]
+    ]);
+});
+
+test('maintenance control action rejection uses the existing 500 JSON shape', async () => {
+    await withServer({ archiveSummary: async () => { throw new Error('query failed'); } }, async base => {
+        const response = await fetch(`${base}/api/archive-summary`);
+        assert.equal(response.status, 500);
+        assert.deepEqual(await response.json(), { error: 'query failed' });
+    });
+});
