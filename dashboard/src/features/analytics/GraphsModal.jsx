@@ -3,13 +3,11 @@ import {
   X, 
   Calendar, 
   BarChart2, 
-  Users, 
   Globe, 
-  Info,
-  Clock,
-  TrendingUp
+  Clock
 } from 'lucide-react';
 import { format, parseISO, startOfMonth } from 'date-fns';
+import { requestJson } from '../../api/client.js';
 
 // Zero-fill missing calendar days without UTC timezone shifting
 function fillDateGaps(rows, startStr, endStr) {
@@ -120,9 +118,7 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
         if (fromDate && toDate) {
           url += `&from=${fromDate} 00:00:00&to=${toDate} 23:59:59`;
         }
-        const res = await fetch(url, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await requestJson(url, { cache: 'no-store' });
         if (!cancelled) {
           setDailyData(fillDateGaps(data, fromDate, toDate));
         }
@@ -153,9 +149,7 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
         } else {
           url = `/api/analytics/hourly?date=${encodeURIComponent(hourlyDate)}&tz=${encodeURIComponent(selectedTz)}&_t=${Date.now()}`;
         }
-        const res = await fetch(url, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await requestJson(url, { cache: 'no-store' });
         if (!cancelled) {
           setHourlyData(Array.isArray(data) ? data : []);
         }
