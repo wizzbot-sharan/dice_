@@ -13,6 +13,7 @@ const { createJobQueueState } = require('./src/automation/jobQueue');
 const { createApplicationsRouter } = require('./src/http/routes/applications');
 const { createAnalyticsRouter } = require('./src/http/routes/analytics');
 const { createMonitoringRouter } = require('./src/http/routes/monitoring');
+const { createControlsRouter } = require('./src/http/routes/controls');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
@@ -1448,7 +1449,7 @@ app.post('/api/purge-queue', async (req, res) => {
 });
 
 // Purge single client's backlog and live queue from RAM and DB
-app.post('/api/purge-client', async (req, res) => {
+const purgeClientHandler = async (req, res) => {
     try {
         const { applywizz_id } = req.body || {};
         if (!applywizz_id) {
@@ -1492,10 +1493,10 @@ app.post('/api/purge-client', async (req, res) => {
         sysLog(`ERROR purging client [${req.body?.applywizz_id}]: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
 
 // --- BLACKLIST MANAGEMENT ENDPOINTS ---
-app.get('/api/blacklisted-clients', async (req, res) => {
+const listBlacklistedClientsHandler = async (req, res) => {
     try {
         const rows = await queryDB(`
             SELECT 
@@ -1512,9 +1513,9 @@ app.get('/api/blacklisted-clients', async (req, res) => {
         sysLog(`ERROR fetching blacklisted clients: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
 
-app.post('/api/blacklisted-clients', async (req, res) => {
+const blacklistClientHandler = async (req, res) => {
     try {
         const { applywizz_id, reason = 'Manually excluded' } = req.body || {};
         if (!applywizz_id) {
@@ -1556,9 +1557,9 @@ app.post('/api/blacklisted-clients', async (req, res) => {
         sysLog(`ERROR blacklisting client [${req.body?.applywizz_id}]: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
 
-app.delete('/api/blacklisted-clients/:applywizz_id', async (req, res) => {
+const restoreClientHandler = async (req, res) => {
     try {
         const { applywizz_id } = req.params;
         if (!applywizz_id) {
@@ -1582,10 +1583,10 @@ app.delete('/api/blacklisted-clients/:applywizz_id', async (req, res) => {
         sysLog(`ERROR restoring client [${req.params?.applywizz_id}]: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
 
 // --- CLIENT CREDENTIALS OVERRIDES ---
-app.post('/api/client-credentials', async (req, res) => {
+const saveClientCredentialsHandler = async (req, res) => {
     try {
         const { applywizz_id, selected_email, email_type, dice_password } = req.body || {};
         if (!applywizz_id || !selected_email) {
@@ -1671,9 +1672,9 @@ app.post('/api/client-credentials', async (req, res) => {
         sysLog(`[CREDENTIALS ERROR] Failed to save credentials for [${req.body?.applywizz_id}]: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
 
-app.delete('/api/client-credentials/:applywizz_id', async (req, res) => {
+const resetClientCredentialsHandler = async (req, res) => {
     try {
         const { applywizz_id } = req.params;
         if (!applywizz_id) {
@@ -1734,10 +1735,29 @@ app.delete('/api/client-credentials/:applywizz_id', async (req, res) => {
         sysLog(`[CREDENTIALS ERROR] Failed to reset credentials for [${req.params?.applywizz_id}]: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
+
+function captureControlAction(handler, makeRequest = value => ({ body: value })) {
+    return async input => {
+        let status = 200;
+        let body;
+        const res = {
+            status(code) {
+                status = code;
+                return this;
+            },
+            json(value) {
+                body = value;
+                return this;
+            }
+        };
+        await handler(makeRequest(input), res);
+        return { status, body };
+    };
+}
 
 // Run single client on-demand (loads unapplied scraped jobs into masterBacklog and triggers worker)
-app.post('/api/run-client', async (req, res) => {
+const runClientHandler = async (req, res) => {
     try {
         const { applywizz_id, extend_cap } = req.body || {};
         if (!applywizz_id) {
@@ -1868,7 +1888,17 @@ app.post('/api/run-client', async (req, res) => {
         sysLog(`ERROR in /api/run-client: ${err.message}`);
         res.status(500).json({ error: err.message });
     }
-});
+};
+
+app.use(createControlsRouter({ actions: {
+    purgeClient: captureControlAction(purgeClientHandler),
+    listBlacklistedClients: captureControlAction(listBlacklistedClientsHandler, () => ({})),
+    blacklistClient: captureControlAction(blacklistClientHandler),
+    restoreClient: captureControlAction(restoreClientHandler, applywizz_id => ({ params: { applywizz_id } })),
+    saveClientCredentials: captureControlAction(saveClientCredentialsHandler),
+    resetClientCredentials: captureControlAction(resetClientCredentialsHandler, applywizz_id => ({ params: { applywizz_id } })),
+    runClient: captureControlAction(runClientHandler)
+} }));
 
 app.post('/api/trigger', express.json(), async (req, res) => {
     try {
