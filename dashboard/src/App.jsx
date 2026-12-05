@@ -1350,7 +1350,6 @@ function App() {
           />}
 
           {activeSection === 'logs' && <LogsView
-            logs={logs}
             filteredLogs={filteredLogs}
             error={logsError}
             logFilter={logFilter}

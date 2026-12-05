@@ -1,6 +1,6 @@
 import { Search, Terminal } from 'lucide-react';
 
-export default function LogsView({ logs, filteredLogs, error, logFilter, onFilterChange, autoScroll, onAutoScrollChange, logsEndRef, selectedTz, formatInTz, renderNavMenu }) {
+export default function LogsView({ filteredLogs, error, logFilter, onFilterChange, autoScroll, onAutoScrollChange, logsEndRef, selectedTz, formatInTz, renderNavMenu }) {
   const autoScrollLogs = autoScroll;
   return (
     <>
