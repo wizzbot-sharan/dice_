@@ -10,7 +10,7 @@ async function completeScheduledMerge({
     await ensureDailyRun();
     if (!lifecycle.isCurrent(runId)) return false;
     if (hasPendingJobs()) {
-        await ensureBrowserOpen();
+        await ensureBrowserOpen(runId);
         if (!lifecycle.isCurrent(runId)) return false;
         dispatch();
     }

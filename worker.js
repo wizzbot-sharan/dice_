@@ -20,6 +20,7 @@ const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 const { runHardCutoff } = require('./src/automation/hardCutoff');
 const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
+const { createSerialOperation, createSingleFlight, launchForCurrentRun } = require('./src/automation/lifecycleCoordination');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -124,13 +125,19 @@ let fatalLoginClients = new Set();
 let isRunActive = false;
 let isArchivingInProgress = false;
 let currentRunId = null;
+const serializeBacklogSync = createSerialOperation();
+const singleFlightDailyRun = createSingleFlight();
 const pollLifecycle = createPollLifecycle({
     onPoll: pollAndIngestNewJobs,
     onScopeWidened: () => { consecutiveEmptyPolls = 0; }
 });
 
-async function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
+function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
     const runId = `RUN-${targetDate}`;
+    return singleFlightDailyRun(runId, () => initializeDailyRun(targetDate, runId));
+}
+
+async function initializeDailyRun(targetDate, runId) {
     try {
         const existing = await queryDB('SELECT * FROM dicev2_runs WHERE run_id = $1', [runId]);
         if (existing.length > 0) {
@@ -230,25 +237,27 @@ async function syncLiveQueue() {
 }
 
 async function syncMasterBacklog() {
-    try {
-        await queryDB('TRUNCATE TABLE dicev2_master_backlog');
-        if (masterBacklog.length === 0) return;
+    return serializeBacklogSync(async () => {
+        try {
+            await queryDB('TRUNCATE TABLE dicev2_master_backlog');
+            if (masterBacklog.length === 0) return;
 
-        const chunkSize = 500;
-        for (let i = 0; i < masterBacklog.length; i += chunkSize) {
-            const chunk = masterBacklog.slice(i, i + chunkSize);
-            const values = [];
-            const flatParams = [];
-            let counter = 1;
-            for (const j of chunk) {
-                values.push(`($${counter++}, $${counter++}, $${counter++})`);
-                flatParams.push(j.applywizz_id, j.email_id, j.url);
+            const chunkSize = 500;
+            for (let i = 0; i < masterBacklog.length; i += chunkSize) {
+                const chunk = masterBacklog.slice(i, i + chunkSize);
+                const values = [];
+                const flatParams = [];
+                let counter = 1;
+                for (const j of chunk) {
+                    values.push(`($${counter++}, $${counter++}, $${counter++})`);
+                    flatParams.push(j.applywizz_id, j.email_id, j.url);
+                }
+                await queryDB(`INSERT INTO dicev2_master_backlog (applywizz_id, email_id, url) VALUES ${values.join(',')}`, flatParams);
             }
-            await queryDB(`INSERT INTO dicev2_master_backlog (applywizz_id, email_id, url) VALUES ${values.join(',')}`, flatParams);
+        } catch (err) {
+            sysLog(`Warning: Failed to sync master backlog to DB (${err.message}). Continuing.`);
         }
-    } catch (err) {
-        sysLog(`Warning: Failed to sync master backlog to DB (${err.message}). Continuing.`);
-    }
+    });
 }
 
 async function updateJobStatus(job, newStatus) {
@@ -798,11 +807,21 @@ async function runAutomation(job) {
 
 // --- QUEUE MANAGER ---
 
-async function ensureBrowserOpen() {
+async function ensureBrowserOpen(runId = null) {
     if (!globalBrowser) {
         sysLog('Launching Chromium browser for active jobs...');
         const isHeadless = process.env.HEADLESS !== 'false';
-        globalBrowser = await chromium.launch({ headless: isHeadless });
+        if (runId === null) {
+            globalBrowser = await chromium.launch({ headless: isHeadless });
+        } else {
+            const opened = await launchForCurrentRun({
+                runId,
+                isCurrent: id => pollLifecycle.isCurrent(id),
+                launchBrowser: () => chromium.launch({ headless: isHeadless }),
+                publishBrowser: browser => { globalBrowser = browser; }
+            });
+            if (!opened) return;
+        }
         isBrowserIdleClosed = false;
         jobsProcessedSinceRestart = 0;
     }

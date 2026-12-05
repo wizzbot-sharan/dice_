@@ -52,6 +52,7 @@ test('scheduled merge early return takes over dispatch after scoped poll persist
     const runId = lifecycle.claimManual('client-1');
     const pollToken = lifecycle.currentPollToken();
     let resumePollPersistence;
+    let browserRunId = null;
     const calls = [];
     const poll = (async () => {
         calls.push('poll-persist-start');
@@ -67,7 +68,10 @@ test('scheduled merge early return takes over dispatch after scoped poll persist
         persistBacklog: async () => calls.push('merge-persist-backlog'),
         persistLiveQueue: async () => calls.push('merge-persist-live'),
         ensureDailyRun: async () => calls.push('merge-run'),
-        ensureBrowserOpen: async () => calls.push('merge-browser'),
+        ensureBrowserOpen: async handoffRunId => {
+            browserRunId = handoffRunId;
+            calls.push('merge-browser');
+        },
         hasPendingJobs: () => true,
         dispatch: () => calls.push('merge-dispatch')
     });
@@ -76,6 +80,7 @@ test('scheduled merge early return takes over dispatch after scoped poll persist
 
     assert.equal(lifecycle.isCurrent(runId), true);
     assert.equal(lifecycle.currentScope(), null);
+    assert.equal(browserRunId, runId);
     assert.deepEqual(calls, [
         'poll-persist-start', 'merge-persist-backlog', 'merge-persist-live',
         'merge-run', 'merge-browser', 'merge-dispatch'
