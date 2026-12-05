@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const {
     createSerialOperation,
     createSingleFlight,
-    launchForCurrentRun
+    launchForCurrentRun,
+    createBrowserLaunchOwner
 } = require('../src/automation/lifecycleCoordination');
 
 test('scheduled handoff snapshot waits for stale poll snapshot replacement to settle', async () => {
@@ -71,4 +72,53 @@ test('concurrent daily run initialization shares one start-mail path', async () 
     const [manualRun, scheduledRun] = await Promise.all([manualStartup, scheduledHandoff]);
     assert.deepEqual(manualRun, scheduledRun);
     assert.deepEqual(calls, ['upsert', 'start-mail']);
+});
+
+test('concurrent manual and scheduled merge startup share one browser launch', async () => {
+    let browser = null;
+    let finishLaunch;
+    let launches = 0;
+    const owner = createBrowserLaunchOwner({
+        getBrowser: () => browser,
+        publishBrowser: value => { browser = value; },
+        isCurrent: runId => runId === 4,
+        isWithinOperatingHours: () => true,
+        launchBrowser: () => {
+            launches++;
+            return new Promise(resolve => { finishLaunch = resolve; });
+        }
+    });
+
+    const manual = owner(4);
+    const merge = owner(4);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(launches, 1);
+    finishLaunch({ close: async () => {} });
+    assert.deepEqual(await Promise.all([manual, merge]), [true, true]);
+    assert.ok(browser);
+});
+
+test('stop during a shared browser launch prevents publication and dispatch', async () => {
+    let active = true;
+    let browser = null;
+    let finishLaunch;
+    const closed = [];
+    let dispatched = 0;
+    const owner = createBrowserLaunchOwner({
+        getBrowser: () => browser,
+        publishBrowser: value => { browser = value; },
+        isCurrent: runId => active && runId === 9,
+        isWithinOperatingHours: () => true,
+        launchBrowser: () => new Promise(resolve => { finishLaunch = resolve; })
+    });
+
+    const startup = owner(9);
+    await Promise.resolve();
+    active = false;
+    finishLaunch({ close: async () => { closed.push('closed'); } });
+    if (await startup) dispatched++;
+    assert.equal(browser, null);
+    assert.equal(dispatched, 0);
+    assert.deepEqual(closed, ['closed']);
 });

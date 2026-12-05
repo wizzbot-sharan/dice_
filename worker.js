@@ -20,7 +20,7 @@ const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 const { runHardCutoff } = require('./src/automation/hardCutoff');
 const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
-const { createSerialOperation, createSingleFlight, launchForCurrentRun } = require('./src/automation/lifecycleCoordination');
+const { createSerialOperation, createSingleFlight, createBrowserLaunchOwner } = require('./src/automation/lifecycleCoordination');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 let pool = null;
@@ -130,6 +130,13 @@ const singleFlightDailyRun = createSingleFlight();
 const pollLifecycle = createPollLifecycle({
     onPoll: pollAndIngestNewJobs,
     onScopeWidened: () => { consecutiveEmptyPolls = 0; }
+});
+const launchBrowserForRun = createBrowserLaunchOwner({
+    getBrowser: () => globalBrowser,
+    publishBrowser: browser => { globalBrowser = browser; },
+    isCurrent: runId => pollLifecycle.isCurrent(runId),
+    isWithinOperatingHours,
+    launchBrowser: () => chromium.launch({ headless: process.env.HEADLESS !== 'false' })
 });
 
 function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
@@ -807,27 +814,21 @@ async function runAutomation(job) {
 
 // --- QUEUE MANAGER ---
 
-async function ensureBrowserOpen(runId = null) {
+async function ensureBrowserOpen(runId = pollLifecycle.currentRunId()) {
+    if (!runId || !pollLifecycle.isCurrent(runId) || !isWithinOperatingHours()) return false;
     if (!globalBrowser) {
         sysLog('Launching Chromium browser for active jobs...');
-        const isHeadless = process.env.HEADLESS !== 'false';
-        if (runId === null) {
-            globalBrowser = await chromium.launch({ headless: isHeadless });
-        } else {
-            const opened = await launchForCurrentRun({
-                runId,
-                isCurrent: id => pollLifecycle.isCurrent(id),
-                launchBrowser: () => chromium.launch({ headless: isHeadless }),
-                publishBrowser: browser => { globalBrowser = browser; }
-            });
-            if (!opened) return;
-        }
+        const opened = await launchBrowserForRun(runId);
+        if (!opened) return false;
         isBrowserIdleClosed = false;
         jobsProcessedSinceRestart = 0;
     }
+    return pollLifecycle.isCurrent(runId) && isWithinOperatingHours() && !!globalBrowser;
 }
 
 async function performBrowserRestart() {
+    const runId = pollLifecycle.currentRunId();
+    if (!runId || !isRunActive || !isWithinOperatingHours()) return;
     try {
         if (globalBrowser) {
             sysLog('Closing Chromium to clear Memory/RAM leak...');
@@ -839,8 +840,7 @@ async function performBrowserRestart() {
     }
 
     sysLog('Relaunching fresh Chromium instance...');
-    const isHeadless = process.env.HEADLESS !== 'false';
-    globalBrowser = await chromium.launch({ headless: isHeadless });
+    if (!await ensureBrowserOpen(runId) || !pollLifecycle.isCurrent(runId) || !isRunActive || !isWithinOperatingHours()) return;
 
     jobsProcessedSinceRestart = 0;
     isBrowserRestarting = false;
@@ -883,12 +883,32 @@ async function checkQueue() {
     if (!nextJob) return;
 
     // Ensure browser is launched if it was idle-closed
-    if (!globalBrowser) {
-        await ensureBrowserOpen();
-    }
-
+    const runId = pollLifecycle.currentRunId();
+    if (!runId || !isRunActive) return;
+    // Reserve the client before yielding so concurrent queue wakes cannot select the same job.
     activeUsers.add(nextJob.applywizz_id);
     activeWorkers++;
+    const releaseReservation = () => {
+        activeUsers.delete(nextJob.applywizz_id);
+        activeWorkers--;
+    };
+    try {
+        if (!globalBrowser && !await ensureBrowserOpen(runId)) {
+            releaseReservation();
+            return;
+        }
+    } catch (err) {
+        releaseReservation();
+        sysLog(`[QUEUE] Chromium launch failed: ${err.message}`);
+        return;
+    }
+    // Launch can yield while this run is stopped or the operating window closes.
+    if (!pollLifecycle.isCurrent(runId) || !isRunActive || !isWithinOperatingHours() ||
+        !jobQueue.some(job => job.id === nextJob.id && job.status === 'PENDING')) {
+        releaseReservation();
+        return;
+    }
+
     jobsProcessedSinceRestart++;
     printDashboard();
 
@@ -1092,7 +1112,7 @@ async function pollAndIngestNewJobs(clientId, runId, pollToken) {
         if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
 
         if (jobQueue.some(j => j.status === 'PENDING')) {
-            await ensureBrowserOpen();
+            await ensureBrowserOpen(runId);
             if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
             checkQueue();
         }
@@ -1344,19 +1364,20 @@ async function startJobRun(isFresh = true) {
         await syncLiveQueue();
         await getOrCreateDailyRun();
 
+        if (!pollLifecycle.isCurrent(scheduledRunId) || !isRunActive || !isWithinOperatingHours()) return;
         if (!globalBrowser) {
             sysLog('[MERGE] Launching Chromium browser for merged clients...');
-            const isHeadless = process.env.HEADLESS !== 'false';
-            globalBrowser = await chromium.launch({ headless: isHeadless });
+            if (!await ensureBrowserOpen(scheduledRunId)) return;
         }
 
+        if (!pollLifecycle.isCurrent(scheduledRunId) || !isRunActive || !isWithinOperatingHours()) return;
         checkQueue();
         sysLog(`[MERGE] Merged ${newJobs.length} fresh jobs for remaining clients. Active queue size: ${jobQueue.length}, Backlog: ${masterBacklog.length}`);
         return;
     }
 
     sysLog('=== STARTING SCHEDULED JOB RUN (FRESH MODE) ===');
-    pollLifecycle.claimScheduled();
+    const scheduledRunId = pollLifecycle.claimScheduled();
     isRunActive = true;
     consecutiveEmptyPolls = 0;
     fatalLoginClients.clear();
@@ -1421,8 +1442,8 @@ async function startJobRun(isFresh = true) {
     startCooldownEngine();
 
     sysLog('Launching global Chromium browser...');
-    const isHeadless = process.env.HEADLESS !== 'false';
-    globalBrowser = await chromium.launch({ headless: isHeadless });
+    if (!await ensureBrowserOpen(scheduledRunId)) return;
+    if (!pollLifecycle.isCurrent(scheduledRunId) || !isRunActive || !isWithinOperatingHours()) return;
 
     sysLog('Starting Queue Manager...');
     checkQueue();
@@ -1849,13 +1870,9 @@ const runClientAction = async body => {
 
         if (!globalBrowser) {
             sysLog(`[MANUAL-RUN] Launching Chromium browser for client ${applywizz_id}...`);
-            const isHeadless = process.env.HEADLESS !== 'false';
-            const launchedBrowser = await chromium.launch({ headless: isHeadless });
-            if (!pollLifecycle.isCurrent(manualRunId)) {
-                await launchedBrowser.close().catch(() => { });
+            if (!await ensureBrowserOpen(manualRunId)) {
                 return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
             }
-            globalBrowser = launchedBrowser;
         }
 
         if (!pollLifecycle.isCurrent(manualRunId)) {

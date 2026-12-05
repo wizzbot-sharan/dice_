@@ -34,4 +34,42 @@ async function launchForCurrentRun({ runId, isCurrent, launchBrowser, publishBro
     return true;
 }
 
-module.exports = { createSerialOperation, createSingleFlight, launchForCurrentRun };
+function createBrowserLaunchOwner({ getBrowser, publishBrowser, isCurrent, isWithinOperatingHours, launchBrowser }) {
+    let launching = null;
+
+    return async runId => {
+        const isValid = () => isCurrent(runId) && isWithinOperatingHours();
+        if (!isValid()) return false;
+        if (getBrowser()) return true;
+
+        while (launching) {
+            await launching;
+            if (!isValid()) return false;
+            if (getBrowser()) return true;
+        }
+
+        if (!isValid()) return false;
+        const launch = (async () => {
+            let browser;
+            try {
+                browser = await launchBrowser();
+                if (!isValid()) {
+                    await browser.close().catch(() => {});
+                    return false;
+                }
+                if (getBrowser()) {
+                    await browser.close().catch(() => {});
+                    return true;
+                }
+                publishBrowser(browser);
+                return true;
+            } finally {
+                launching = null;
+            }
+        })();
+        launching = launch;
+        return launch;
+    };
+}
+
+module.exports = { createSerialOperation, createSingleFlight, launchForCurrentRun, createBrowserLaunchOwner };

@@ -69,6 +69,9 @@ function createPollLifecycle({
         currentScope() {
             return clientId;
         },
+        currentRunId() {
+            return active ? runId : null;
+        },
         currentPollToken() {
             return scopeVersion;
         },
