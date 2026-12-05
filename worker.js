@@ -850,12 +850,12 @@ async function checkQueue() {
     }
 
     const queueState = createJobQueueState({
-        live: jobQueue, successCounts: clientSuccessCounts
+        live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts
     });
     const nextJob = queueState.nextDispatchable({
         activeUsers, activeWorkers, maxWorkers: MAX_WORKERS
     });
-    jobQueue = queueState.snapshot().live;
+    ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
     if (!nextJob) return;
 
     // Ensure browser is launched if it was idle-closed
@@ -1766,7 +1766,9 @@ const runClientAction = async body => {
         const prechecked = await precheckZohoConnections([{ email_id: freshJobs[0].email_id, applywizz_id }]);
         const zohoConn = prechecked[0]?.zoho_connected || false;
 
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
+        const queueState = createJobQueueState({
+            live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts
+        });
         queueState.ingest(freshJobs, {
             source: 'manual', clientId: applywizz_id, todayCount, extendCap: !!extend_cap,
             precheckedClients: [{ applywizz_id, zoho_connected: zohoConn }],
