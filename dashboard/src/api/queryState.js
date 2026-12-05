@@ -19,3 +19,30 @@ export function getViewContentState({ error = '', loading = false, hasRows = fal
   if (loading) return 'loading';
   return hasRows ? 'rows' : 'empty';
 }
+
+export function createQueryRequestGate() {
+  let currentQueryKey = null;
+  let requestId = 0;
+
+  return {
+    setQueryKey(queryKey) {
+      currentQueryKey = queryKey;
+    },
+    begin(queryKey) {
+      return { queryKey, requestId: ++requestId };
+    },
+    isCurrent(request) {
+      return request.requestId === requestId && request.queryKey === currentQueryKey;
+    },
+    isQueryCurrent(queryKey) {
+      return queryKey === currentQueryKey;
+    },
+    requestRefresh(callback) {
+      if (currentQueryKey !== null) callback(currentQueryKey);
+    }
+  };
+}
+
+export function requestCurrentQueryRefresh(gate, callback) {
+  gate.requestRefresh(callback);
+}

@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { classifyRunClientResponse } from './api/runClient.js';
 import { requestJson } from './api/client.js';
-import { resolveQueryState } from './api/queryState.js';
+import { createQueryRequestGate, requestCurrentQueryRefresh, resolveQueryState } from './api/queryState.js';
 import {
   format,
   parseISO,
@@ -48,6 +48,7 @@ import StatsCards from './features/overview/StatsCards.jsx';
 import ClientTable from './features/clients/ClientTable.jsx';
 import ErrorsView from './features/errors/ErrorsView.jsx';
 import LogsView from './features/logs/LogsView.jsx';
+import { refreshLogs } from './features/logs/refreshLogs.js';
 
 const EMPTY_STATS = {
   totals: {
@@ -141,7 +142,8 @@ function App() {
   const [statsError, setStatsError] = useState('');
   const [statsResultQueryKey, setStatsResultQueryKey] = useState('');
   const statsQueryKey = JSON.stringify([selectedTz, viewMode, selectedRunId, fromDate, toDate]);
-  const statsRequestIdRef = useRef(0);
+  const [statsRequestGate] = useState(() => createQueryRequestGate());
+  const fetchStatsRef = useRef(null);
   const statsQueryState = resolveQueryState({
     queryKey: statsQueryKey,
     resultKey: statsResultQueryKey,
@@ -481,9 +483,9 @@ function App() {
     setLoadingRuns(false);
   };
 
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
     const queryKey = statsQueryKey;
-    const requestId = ++statsRequestIdRef.current;
+    const request = statsRequestGate.begin(queryKey);
     setLoadingStats(true);
     setStatsError('');
     let url = `/api/stats?tz=${encodeURIComponent(selectedTz)}`;
@@ -494,7 +496,7 @@ function App() {
     }
     try {
       const data = await requestJson(url);
-      if (requestId !== statsRequestIdRef.current) return;
+      if (!statsRequestGate.isCurrent(request)) return;
       setStats({
         totals: data.totals || {
           active_clients: 0,
@@ -508,16 +510,27 @@ function App() {
       });
       setStatsResultQueryKey(queryKey);
     } catch (e) {
-      if (requestId !== statsRequestIdRef.current) return;
+      if (!statsRequestGate.isCurrent(request)) return;
       console.error('Error fetching stats:', e);
       setStats(EMPTY_STATS);
       setStatsError(e.message || 'Unable to load overview statistics.');
       setStatsResultQueryKey(queryKey);
     } finally {
-      if (requestId === statsRequestIdRef.current) {
+      if (statsRequestGate.isCurrent(request)) {
         setLoadingStats(false);
       }
     }
+  }, [fromDate, selectedRunId, selectedTz, statsQueryKey, statsRequestGate, toDate, viewMode]);
+
+  useLayoutEffect(() => {
+    statsRequestGate.setQueryKey(statsQueryKey);
+    fetchStatsRef.current = fetchStats;
+  }, [fetchStats, statsQueryKey, statsRequestGate]);
+
+  const refreshCurrentStats = () => {
+    requestCurrentQueryRefresh(statsRequestGate, queryKey => {
+      if (statsRequestGate.isQueryCurrent(queryKey)) fetchStatsRef.current?.();
+    });
   };
 
   const fetchErrors = async () => {
@@ -549,15 +562,10 @@ function App() {
     }
   };
 
-  const fetchLogs = async () => {
-    setLogsError('');
-    try {
-      const data = await requestJson('/api/logs');
-      setLogs(Array.isArray(data) ? data : []);
-    } catch (e) {
-      setLogsError(e.message || 'Unable to load live logs.');
-    }
-  };
+  const fetchLogs = () => refreshLogs(() => requestJson('/api/logs'), {
+    setLogs,
+    setError: setLogsError
+  });
 
   const fetchBlacklistedClients = async () => {
     setLoadingBlacklist(true);
@@ -632,7 +640,7 @@ function App() {
           message: `Purged ${clientToPurge.applywizz_id}: ${data.total_cleared} job(s) removed (${data.cleared_backlog} backlog, ${data.cleared_queue} queued).`
         });
         setClientToPurge(null);
-        fetchStats();
+        refreshCurrentStats();
       } else {
         setPurgeToast({
           type: 'error',
@@ -680,7 +688,7 @@ function App() {
           type: 'success',
           message: result.message || `Loaded ${data.count} jobs for ${applywizz_id}!`
         });
-        fetchStats();
+        refreshCurrentStats();
       } else {
         setPurgeToast({
           type: 'error',
@@ -715,7 +723,7 @@ function App() {
           message: `Client ${applywizzId} blacklisted and moved to Blacklisted Clients list.`
         });
         fetchBlacklistedClients();
-        fetchStats();
+        refreshCurrentStats();
       } else {
         setPurgeToast({
           type: 'error',
@@ -745,7 +753,7 @@ function App() {
           message: `Client ${applywizzId} restored! Added back to active client list.`
         });
         fetchBlacklistedClients();
-        fetchStats();
+        refreshCurrentStats();
       } else {
         setPurgeToast({
           type: 'error',
@@ -770,7 +778,7 @@ function App() {
     try {
       await requestJson('/api/sync-clients', { method: 'POST' });
       alert('Client Sync initiated! Watch the Live Logs for progress.');
-      fetchStats();
+      refreshCurrentStats();
     } catch (e) {
       alert(e.message || 'Network error during client sync.');
     }
@@ -782,7 +790,7 @@ function App() {
     try {
       const data = await requestJson('/api/purge-queue', { method: 'POST' });
       alert(`Success: ${data.message} (${data.cleared} items cleared)`);
-      fetchStats();
+      refreshCurrentStats();
     } catch (err) {
       alert(err.message || 'Network error while purging queue.');
     }
@@ -804,7 +812,7 @@ function App() {
       setIsArchiving(true);
       const data = await requestJson('/api/archive-scraped-jobs', { method: 'POST' });
       alert(`Archive Complete!\n\nSuccessfully moved ${data.archived_count?.toLocaleString() || count} jobs to dice_archived_jobs in ${data.duration_seconds || 'a few'}s.`);
-      fetchStats();
+      refreshCurrentStats();
     } catch (err) {
       alert(`Archive failed: ${err.message}`);
     } finally {
@@ -827,7 +835,7 @@ function App() {
         body: JSON.stringify({ mode: action })
       });
       alert(`Automation started (${action.toUpperCase()})! Check Live Logs.`);
-      fetchStats();
+      refreshCurrentStats();
     } catch (e) {
       alert(e.message || 'Failed to trigger automation.');
     }
@@ -1259,7 +1267,7 @@ function App() {
                   type="button"
                   onClick={() => {
                     fetchRuns();
-                    fetchStats();
+                    refreshCurrentStats();
                     fetchErrors();
                   }}
                   className="px-2.5 py-1.5 bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 rounded-xl text-xs text-zinc-300 hover:text-white transition-all cursor-pointer shadow-sm flex items-center gap-1"
