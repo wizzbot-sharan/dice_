@@ -8,7 +8,7 @@ const {
     screenshotUrl,
     toIsoformat,
     isValidDate
-} = require('../lib/applicationsApi');
+} = require('../src/http/routes/applications');
 
 // --- Pure helpers ---
 

@@ -5,7 +5,7 @@ const {
     buildExistingJobKeys,
     filterUnqueuedJobs,
     computeNextJobSchedule
-} = require('../lib/queueHelpers');
+} = require('../src/automation/queueHelpers');
 
 test('jobDedupKey scopes by applywizz_id and url', () => {
     assert.equal(

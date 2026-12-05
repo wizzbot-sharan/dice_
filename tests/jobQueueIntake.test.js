@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createJobQueueState } = require('../lib/jobQueue');
+const { createJobQueueState } = require('../src/automation/jobQueue');
 
 // Characterization contract for the five intake paths in worker.js. The queue
 // module is not wired to those callers yet, so these are transition contracts,

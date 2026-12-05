@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
-const { createLoginHandler } = require('../lib/dashboardAuth');
+const { createLoginHandler } = require('../src/http/dashboardAuth');
 
 test('login API accepts configured credentials and rejects invalid credentials', async () => {
     const app = express();

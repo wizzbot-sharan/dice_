@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createJobQueueState } = require('../lib/jobQueue');
+const { createJobQueueState } = require('../src/automation/jobQueue');
 
 test('queue state keeps ordered live and backlog jobs separate', () => {
     const first = { id: 1, applywizz_id: 'A', url: '/one' };

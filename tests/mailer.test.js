@@ -8,7 +8,7 @@ const {
     sendGraphMail,
     claimActiveRunId,
     STOP_REPORT_BREAKDOWN_SQL
-} = require('../lib/mailer');
+} = require('../src/integrations/graphMail');
 
 test('parseReceivers trims whitespace and drops empty entries', () => {
     assert.deepEqual(parseReceivers('a@x.com, , b@y.com,'), ['a@x.com', 'b@y.com']);
