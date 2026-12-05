@@ -48,6 +48,14 @@ test('dispatch drops the first capped pending job before retrying', () => {
     assert.deepEqual(queue.snapshot().live.map(job => job.id), [2]);
 });
 
+test('dispatch permits a manually extended job after the client reaches ten', () => {
+    const queue = createJobQueueState({
+        live: [{ id: 1, applywizz_id: 'A', status: 'PENDING', capOverride: true }],
+        successCounts: { A: 10 }
+    });
+    assert.equal(queue.nextDispatchable({ activeUsers: new Set(), activeWorkers: 0, maxWorkers: 10 })?.id, 1);
+});
+
 test('cooldown expires at the deadline and clears its timestamps', () => {
     const queue = createJobQueueState({ live: [
         { id: 1, applywizz_id: 'A', status: 'COOLDOWN', cooldown_until_ms: 100, cooldown_until: 'later' },
@@ -79,6 +87,24 @@ test('completion clears backlog when the client reaches the daily cap', () => {
     });
     assert.equal(queue.complete({ id: 1, applywizz_id: 'A' }, { isRunActive: true }).kind, 'capped');
     assert.deepEqual(queue.snapshot().backlog.map(job => job.id), [3]);
+});
+
+test('completion at the cap preserves and promotes only manually extended jobs', () => {
+    const queue = createJobQueueState({
+        live: [{ id: 1, applywizz_id: 'A', status: 'PROCESSING', capOverride: true }],
+        backlog: [
+            { id: 2, applywizz_id: 'A', status: 'PENDING' },
+            { id: 3, applywizz_id: 'A', status: 'PENDING', capOverride: true }
+        ],
+        successCounts: { A: 10 }
+    });
+    const outcome = queue.complete({ id: 1, applywizz_id: 'A', capOverride: true }, {
+        reason: 'no_apply_button', isRunActive: true, nowMs: 100, randomFn: () => 0
+    });
+    assert.equal(outcome.kind, 'immediate');
+    assert.equal(outcome.nextJob.id, 3);
+    assert.equal(outcome.nextJob.capOverride, true);
+    assert.deepEqual(queue.snapshot().backlog, []);
 });
 
 test('completion drops the client backlog after fatal login', () => {

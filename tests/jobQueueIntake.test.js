@@ -107,6 +107,8 @@ test('manual run with extension can queue jobs after ten completions', () => {
     assert.equal(result.accepted, 2);
     assert.deepEqual(urls(queue.snapshot().live), ['A:/one']);
     assert.deepEqual(urls(queue.snapshot().backlog), ['A:/two']);
+    assert.equal(queue.snapshot().live[0].capOverride, true);
+    assert.equal(queue.snapshot().backlog[0].capOverride, true);
 });
 
 test('manual run reactivates a purged client and preserves an existing live job', () => {

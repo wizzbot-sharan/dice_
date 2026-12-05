@@ -13,7 +13,7 @@ Root `package.json` defines only `npm test`, a placeholder that exits with an er
 - `node --test tests/*.test.js`: run the backend's Node test suite.
 - `cd dashboard && npm run dev`: run Vite locally on port 5173; `/api` proxies to port 3000.
 - `cd dashboard && npm run lint`: run Oxlint.
-- `cd dashboard && npm run build`: build the UI into root `public/`.
+- `cd dashboard && npm run build`: build the UI into `dashboard/dist/`; Docker copies it to root `public/`.
 - `cd dashboard && npm run preview`: preview the built UI.
 
 ## Patterns and Conventions
@@ -26,7 +26,7 @@ Before coding, state assumptions and the observable success criterion; surface u
 
 ## Railway and Configuration
 
-`Dockerfile` builds the dashboard, installs backend packages in a Playwright image, copies `dashboard/dist/` to root `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. The Azure names configure Microsoft Graph mail. Check the relevant code path to determine which optional integration needs which names. Scheduled work runs 5:00 PM–2:00 AM IST; manual and scheduled completions share the per-client cap for the operational run. Manual-only recurring fresh-job polling is client-scoped, then becomes global when scheduled work starts or merges.
+`Dockerfile` builds the dashboard, installs backend packages in a Playwright image, copies `dashboard/dist/` to root `public/`, and starts `node --expose-gc worker.js`. There is no `railway.json` or `Procfile` in the repo. `DATABASE_URL` is needed for database initialization. Other code-referenced names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. The Azure names configure Microsoft Graph mail. Check the relevant code path to determine which optional integration needs which names. The 5:00 PM–2:00 AM IST interval is the operating gate; `CRON_SCHEDULE` supplies the node-cron trigger using the runtime timezone, without an IST timezone override. Manual and scheduled completions share the per-client cap for the operational run. Manual-only recurring fresh-job polling is client-scoped, then becomes global when scheduled work starts or merges.
 
 ## Known Problem Areas
 

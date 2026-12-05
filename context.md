@@ -10,7 +10,7 @@ Backend tests use `node:test` in `tests/`; run them with `node --test tests/*.te
 
 ## Current operational behavior
 
-Scheduled automation runs 5:00 PM–2:00 AM IST on the days configured by `CRON_SCHEDULE`. A run spanning midnight stays within the same operational cycle. Scheduled and manual application completions share a per-client limit of 10 for that run; **Extend Cap & Run** is the explicit manual override. A manual client run queues only that client's unapplied scraped jobs. Its recurring 30-minute fresh-job poll is scoped to that client until scheduled work starts or merges, which switches later polls to global scope. Manual requests do not narrow an already global poll.
+Normal automation is gated to 5:00 PM–2:00 AM IST on scheduled days. `CRON_SCHEDULE` supplies the node-cron trigger using the runtime timezone, without an IST override, so the trigger time is not guaranteed to be 5:00 PM IST. A run spanning midnight stays within the same operational cycle. Scheduled and manual application completions share a per-client limit of 10 for that run; **Extend Cap & Run** is the explicit manual override. A manual client run queues only that client's unapplied scraped jobs. Its recurring 30-minute fresh-job poll is scoped to that client until scheduled work starts or merges, which switches later polls to global scope. Manual requests do not narrow an already global poll.
 
 The dashboard retains run controls, client runs, queue and client purging, blacklist/restore, credential edits, client sync, scraped-job archiving, analytics, logs, errors, application history, and screenshot views. Microsoft Graph mail, initial Zoho prechecks, detached receipt polling, S3 screenshots, and the public applications API remain in the service.
 

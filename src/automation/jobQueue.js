@@ -46,15 +46,27 @@ function createJobQueueState({
             const index = liveJobs.findIndex(item => item.id === job.id);
             if (index !== -1) liveJobs.splice(index, 1);
             const uid = job.applywizz_id;
-            if ((successCounts[uid] || 0) >= 10 || fatalLoginError) {
-                if (fatalLoginError && (successCounts[uid] || 0) < 10) fatalLoginClients.add(uid);
+            const isCapped = (successCounts[uid] || 0) >= 10;
+            if (fatalLoginError) {
+                if (!isCapped) fatalLoginClients.add(uid);
                 for (let i = backlogJobs.length - 1; i >= 0; i--) {
                     if (backlogJobs[i].applywizz_id === uid) backlogJobs.splice(i, 1);
                 }
-                return { kind: (successCounts[uid] || 0) >= 10 ? 'capped' : 'fatal' };
+                return { kind: isCapped ? 'capped' : 'fatal' };
+            }
+            if (isCapped) {
+                for (let i = backlogJobs.length - 1; i >= 0; i--) {
+                    const queuedJob = backlogJobs[i];
+                    if (queuedJob.applywizz_id === uid && queuedJob.capOverride !== true) {
+                        backlogJobs.splice(i, 1);
+                    }
+                }
+                if (!backlogJobs.some(queuedJob => queuedJob.applywizz_id === uid && queuedJob.capOverride === true)) {
+                    return { kind: 'capped' };
+                }
             }
             if (!isRunActive) return { kind: 'inactive' };
-            const nextIndex = backlogJobs.findIndex(item => item.applywizz_id === uid);
+            const nextIndex = backlogJobs.findIndex(item => item.applywizz_id === uid && (!isCapped || item.capOverride === true));
             if (nextIndex === -1) return { kind: 'empty' };
             const nextJob = backlogJobs.splice(nextIndex, 1)[0];
             const schedule = computeNextJobSchedule(reason, nowMs, randomFn);
@@ -69,7 +81,7 @@ function createJobQueueState({
             while (true) {
                 const job = liveJobs.find(item => item.status === 'PENDING' && !activeUsers.has(item.applywizz_id));
                 if (!job) return null;
-                if ((successCounts[job.applywizz_id] || 0) < 10) return job;
+                if ((successCounts[job.applywizz_id] || 0) < 10 || job.capOverride === true) return job;
                 liveJobs.splice(liveJobs.indexOf(job), 1);
             }
         },
@@ -117,7 +129,8 @@ function createJobQueueState({
                     password: row.custom_password || credentials.get(uid)?.dice_password || defaultPassword,
                     zoho_connected: checked ? checked.zoho_connected : false,
                     url: row.url, job_name: row.job_name, company: row.company,
-                    status: 'PENDING', cooldown_until: '', cooldown_until_ms: 0
+                    status: 'PENDING', cooldown_until: '', cooldown_until_ms: 0,
+                    ...(source === 'manual' && extendCap ? { capOverride: true } : {})
                 });
             }
             backlogJobs.push(...accepted);

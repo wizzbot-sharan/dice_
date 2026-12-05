@@ -4,7 +4,7 @@ Node.js and Playwright service that manages Dice job applications for multiple c
 
 ## Operation
 
-Scheduled automation runs on the days selected by `CRON_SCHEDULE`, within the **5:00 PM–2:00 AM IST** window. The 2:00 AM IST hard stop ends the active run. Work continuing past midnight remains in the same operational run. Scheduled and manual work share a limit of 10 successful completions per client per operational run; dashboard counts and server-side checks enforce the cap. The dashboard's **Extend Cap & Run** control explicitly overrides it for a manual client run.
+Normal automation is allowed during the **5:00 PM–2:00 AM IST** operating window on scheduled days. `CRON_SCHEDULE` supplies the node-cron trigger time using the runtime timezone; the service does not convert that expression to IST or promise that the trigger fires at 5:00 PM IST. The 2:00 AM IST hard stop ends the active run. Work continuing past midnight remains in the same operational run. Scheduled and manual work share a limit of 10 successful completions per client per operational run; dashboard counts and server-side checks enforce the cap. The dashboard's **Extend Cap & Run** control explicitly overrides it for a manual client run.
 
 Manual **Run Client** loads only that client's unapplied scraped jobs from the last 24 hours. While a manual run is the only active run, its recurring 30-minute poll is scoped to that client. A scheduled run or merge makes subsequent polls global. A manual request during a global run does not narrow the poll scope.
 
