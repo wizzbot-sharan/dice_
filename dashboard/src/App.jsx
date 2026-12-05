@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { classifyRunClientResponse } from './api/runClient.js';
+import { requestJson } from './api/client.js';
 import {
   format,
   parseISO,
@@ -451,8 +452,7 @@ function App() {
   const fetchRuns = async () => {
     setLoadingRuns(true);
     try {
-      const res = await fetch('/api/runs');
-      const data = await res.json();
+      const data = await requestJson('/api/runs');
       if (Array.isArray(data) && data.length > 0) {
         setRunsList(data);
         if (!selectedRunId) {
