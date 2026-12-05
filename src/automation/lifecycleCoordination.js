@@ -52,6 +52,7 @@ function createBrowserLaunchOwner({ getBrowser, publishBrowser, isCurrent, isWit
         const launch = Promise.resolve().then(async () => {
             let browser;
             try {
+                if (!isValid()) return false;
                 browser = await launchBrowser();
                 if (!isValid()) {
                     await browser.close().catch(() => {});

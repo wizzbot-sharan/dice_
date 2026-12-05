@@ -120,6 +120,31 @@ test('synchronous browser launch failure clears single-flight state for retry', 
     assert.ok(browser);
 });
 
+test('run invalidated before deferred launch does not launch and allows later retry', async () => {
+    let active = true;
+    let browser = null;
+    let launches = 0;
+    const owner = createBrowserLaunchOwner({
+        getBrowser: () => browser,
+        publishBrowser: value => { browser = value; },
+        isCurrent: runId => active && runId === 6,
+        isWithinOperatingHours: () => true,
+        launchBrowser: () => {
+            launches++;
+            return Promise.resolve({ close: async () => {} });
+        }
+    });
+
+    queueMicrotask(() => { active = false; });
+    assert.equal(await owner(6), false);
+    assert.equal(launches, 0);
+
+    active = true;
+    assert.equal(await owner(6), true);
+    assert.equal(launches, 1);
+    assert.ok(browser);
+});
+
 test('stop during a shared browser launch prevents publication and dispatch', async () => {
     let active = true;
     let browser = null;
