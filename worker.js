@@ -18,7 +18,7 @@ const { createApp } = require('./src/http/app');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
-const { runHardCutoff } = require('./src/automation/hardCutoff');
+const { runHardCutoff, shouldRunHardCutoff } = require('./src/automation/hardCutoff');
 const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
 const { createSerialOperation, createSingleFlight, createBrowserLaunchOwner } = require('./src/automation/lifecycleCoordination');
 
@@ -2198,6 +2198,9 @@ initializeDatabase().catch(e => console.error("DB Init Error:", e));
 
 // Schedule Daily Hard Stop at 2:00 AM IST (Asia/Kolkata)
 cron.schedule('0 2 * * *', async () => {
+    if (!shouldRunHardCutoff({ isRunActive, currentRunId, globalBrowser, jobQueue, masterBacklog })) {
+        return;
+    }
     sysLog('=== DAILY HARD CUTOFF: 2:00 AM IST REACHED ===');
     sysLog('Terminating active automation, closing browser, and clearing queues for the night.');
     const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });

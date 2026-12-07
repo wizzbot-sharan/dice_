@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { runHardCutoff } = require('../src/automation/hardCutoff');
+const { runHardCutoff, shouldRunHardCutoff } = require('../src/automation/hardCutoff');
 
 test('hard cutoff starts run termination before awaiting deferred queue snapshots', async () => {
     const events = [];
@@ -18,4 +18,30 @@ test('hard cutoff starts run termination before awaiting deferred queue snapshot
     releaseSnapshots();
     await cutoff;
     assert.deepEqual(events, ['stop', 'live-snapshot', 'backlog-snapshot', 'flush']);
+});
+
+test('shouldRunHardCutoff returns false when automation is completely idle', () => {
+    assert.equal(shouldRunHardCutoff({
+        isRunActive: false,
+        currentRunId: null,
+        globalBrowser: null,
+        jobQueue: [],
+        masterBacklog: []
+    }), false);
+});
+
+test('shouldRunHardCutoff returns true when any run, browser, or queue state is active', () => {
+    const idle = {
+        isRunActive: false,
+        currentRunId: null,
+        globalBrowser: null,
+        jobQueue: [],
+        masterBacklog: []
+    };
+
+    assert.equal(shouldRunHardCutoff({ ...idle, isRunActive: true }), true);
+    assert.equal(shouldRunHardCutoff({ ...idle, currentRunId: 'run-1' }), true);
+    assert.equal(shouldRunHardCutoff({ ...idle, globalBrowser: {} }), true);
+    assert.equal(shouldRunHardCutoff({ ...idle, jobQueue: [{ url: 'https://dice.com/1' }] }), true);
+    assert.equal(shouldRunHardCutoff({ ...idle, masterBacklog: [{ url: 'https://dice.com/2' }] }), true);
 });
