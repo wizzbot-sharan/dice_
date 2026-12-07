@@ -27,14 +27,11 @@ import {
   AlertTriangle,
   ExternalLink,
   LogOut,
-  Menu,
   Zap,
   ChevronRight,
   ChevronLeft,
   ChevronDown,
-  BarChart3,
   AlertOctagon,
-  Terminal,
   ArrowRight,
   Trash2,
   Eye,
@@ -72,8 +69,8 @@ function App() {
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // Graphs & Analytics Modal State
-  const [isGraphsModalOpen, setIsGraphsModalOpen] = useState(false);
+  // Maintenance Dropdown State
+  const [isMaintenanceOpen, setIsMaintenanceOpen] = useState(false);
 
   // Supported Timezones (Default: IST)
   const TIMEZONE_OPTIONS = [
@@ -133,8 +130,7 @@ function App() {
   }, [runsList, selectedRunId]);
 
   // Navigation & View State
-  const [activeSection, setActiveSection] = useState('all-stats'); // 'all-stats' | 'errors' | 'logs'
-  const [isMenuDrawerOpen, setIsMenuDrawerOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState('all-stats'); // 'all-stats' | 'errors' | 'logs' | 'graphs'
 
   // Stats & Client Data
   const [stats, setStats] = useState(EMPTY_STATS);
@@ -907,102 +903,6 @@ function App() {
       (l.message && l.message.toLowerCase().includes(q));
   });
 
-  // Render anchored Navigation Menu Dropdown
-  const renderNavMenu = (iconColorClass = "text-blue-400") => (
-    <div className="relative inline-block">
-      <button
-        type="button"
-        onClick={() => setIsMenuDrawerOpen(!isMenuDrawerOpen)}
-        className="p-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-850 text-zinc-200 border border-zinc-700 hover:border-zinc-500 rounded-xl flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-all cursor-pointer"
-        title="Open Navigation Menu"
-      >
-        <Menu className={`w-4 h-4 ${iconColorClass}`} />
-        <span>Menu</span>
-        <ChevronDown className="w-3 h-3 text-zinc-400" />
-      </button>
-
-      {isMenuDrawerOpen && (
-        <>
-          {/* Invisible backdrop to dismiss on click outside */}
-          <div
-            className="fixed inset-0 z-40"
-            onClick={() => setIsMenuDrawerOpen(false)}
-          />
-
-          {/* Anchored Dropdown Popover */}
-          <div className="absolute top-full left-0 mt-2 z-50 w-64 bg-[#000000] border border-zinc-800 rounded-2xl p-2.5 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100">
-            <div className="flex items-center justify-between px-2.5 py-1.5 mb-1.5 border-b border-zinc-800">
-              <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">Navigation</span>
-              <button
-                type="button"
-                onClick={() => setIsMenuDrawerOpen(false)}
-                className="p-1 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-100 transition-colors"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <nav className="space-y-1">
-              {/* Option 1: All Stats */}
-              <button
-                type="button"
-                onClick={() => { setActiveSection('all-stats'); setIsMenuDrawerOpen(false); }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${activeSection === 'all-stats'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
-                  }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <BarChart3 className="w-4 h-4" />
-                  <span className="font-semibold">All Stats</span>
-                </div>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${activeSection === 'all-stats' ? 'bg-blue-500/50 text-white' : 'bg-zinc-800 text-zinc-400'
-                  }`}>
-                  {currentStats.clients.length}
-                </span>
-              </button>
-
-              {/* Option 2: Errors */}
-              <button
-                type="button"
-                onClick={() => { setActiveSection('errors'); setIsMenuDrawerOpen(false); }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${activeSection === 'errors'
-                  ? 'bg-rose-600 text-white shadow-md shadow-rose-600/30'
-                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
-                  }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <AlertOctagon className="w-4 h-4" />
-                  <span className="font-semibold">Errors</span>
-                </div>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${activeSection === 'errors' ? 'bg-rose-500/50 text-white' : 'bg-rose-500/20 text-rose-400'
-                  }`}>
-                  {stats.totals.total_failed || 0}
-                </span>
-              </button>
-
-              {/* Option 3: Live Logs */}
-              <button
-                type="button"
-                onClick={() => { setActiveSection('logs'); setIsMenuDrawerOpen(false); }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${activeSection === 'logs'
-                  ? 'bg-zinc-800 text-white border border-zinc-700'
-                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
-                  }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Terminal className="w-4 h-4" />
-                  <span className="font-semibold">Live Logs</span>
-                </div>
-                <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-              </button>
-            </nav>
-          </div>
-        </>
-      )}
-    </div>
-  );
-
   // --- RENDER LOGIN VIEW ---
   if (!isAuthenticated) {
     return (
@@ -1088,77 +988,140 @@ function App() {
 
   // --- RENDER AUTHENTICATED DASHBOARD ---
   return (
-    <div className="min-h-screen bg-[#111111] text-zinc-100 font-sans selection:bg-blue-600 selection:text-white flex flex-col">
+    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans selection:bg-blue-600 selection:text-white flex flex-col">
 
-      {/* 1. APPLE-STYLE TOP NAV BAR */}
-      <header className="sticky top-0 z-40 bg-[#000000] border-b border-zinc-900/80 px-4 lg:px-8 py-2.5 transition-all shadow-md">
+      {/* 1. FROSTED APPLE-STYLE TOP NAV BAR */}
+      <header className="sticky top-0 z-30 bg-[#111216]/80 backdrop-blur-xl border-b border-white/[0.075] px-4 lg:px-6 py-2.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
 
-          {/* Left: Brand Logo Only */}
-          <div className="flex items-center">
+          {/* Left: Brand Logo + Live Window */}
+          <div className="flex items-center gap-2.5">
             <img
               src="/apply_wizz_logo.jpeg"
               alt="ApplyWizz"
-              className="h-9 w-auto rounded-xl object-contain border border-zinc-800 shadow-sm"
+              className="h-8 w-auto rounded-lg object-contain border border-white/[0.1]"
             />
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-zinc-100 leading-tight">Dice Automation</div>
+              <div className="text-[11px] text-zinc-500 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/85 inline-block" />
+                <span>5:00 PM &ndash; 2:00 AM IST</span>
+              </div>
+            </div>
           </div>
 
-          {/* Middle: Centered Action Controls & Date Picker (Apple-Style) */}
-          <div className="flex items-center gap-3 py-1 flex-wrap sm:flex-nowrap">
-
-            {/* Run Automation */}
+          {/* Center: Desktop Segmented Control */}
+          <nav className="hidden lg:inline-flex items-center bg-white/[0.045] border border-white/[0.075] rounded-xl p-1 gap-0.5" aria-label="Workspace Sections">
             <button
-              onClick={triggerAutomation}
-              disabled={isTriggering}
-              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all shadow-sm shadow-blue-600/30 disabled:opacity-50"
-              title="Start Automation Run"
+              type="button"
+              onClick={() => setActiveSection('all-stats')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${activeSection === 'all-stats'
+                ? 'bg-[#252730] text-zinc-100 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'}`}
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{isTriggering ? 'Starting...' : 'Run Automation'}</span>
+              Clients
             </button>
-
-            {/* Sync Clients */}
             <button
-              onClick={syncClients}
-              disabled={isSyncing}
-              className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all disabled:opacity-50"
-              title="Sync Clients from CRM"
+              type="button"
+              onClick={() => setActiveSection('errors')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${activeSection === 'errors'
+                ? 'bg-[#252730] text-zinc-100 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'}`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-green-400' : 'text-zinc-400'}`} />
-              <span>{isSyncing ? 'Syncing...' : 'Sync Clients'}</span>
+              <span>Failed Apps</span>
+              {(stats.totals.total_failed || 0) > 0 && (
+                <span className="text-[11px] font-semibold text-rose-300">{stats.totals.total_failed}</span>
+              )}
             </button>
-
-            {/* Purge Queue */}
             <button
-              onClick={purgeQueue}
-              className="px-3 py-1.5 bg-red-950/40 hover:bg-red-900/50 text-red-400 border border-red-800/60 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all"
-              title="Purge RAM Queue"
+              type="button"
+              onClick={() => setActiveSection('logs')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${activeSection === 'logs'
+                ? 'bg-[#252730] text-zinc-100 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'}`}
             >
-              <X className="w-3.5 h-3.5" />
-              <span>Purge Queue</span>
+              Live Logs
             </button>
-
-            {/* Archive Old Scraped Jobs */}
             <button
-              onClick={archiveOldJobs}
-              disabled={isArchiving}
-              className="px-3 py-1.5 bg-amber-950/40 hover:bg-amber-900/50 active:bg-amber-950/70 text-amber-300 border border-amber-800/60 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer shadow-sm"
-              title="Archive scraped jobs older than 24 hours"
+              type="button"
+              onClick={() => setActiveSection('graphs')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${activeSection === 'graphs'
+                ? 'bg-[#252730] text-zinc-100 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'}`}
             >
-              <Archive className={`w-3.5 h-3.5 ${isArchiving ? 'animate-spin text-amber-200' : 'text-amber-400'}`} />
-              <span>{isArchiving ? 'Archiving...' : 'Archive Old Jobs'}</span>
+              Graphs
             </button>
+          </nav>
 
-            {/* View Mode Toggle: Date vs Run */}
-            <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-xl p-0.5 shadow-inner">
+          {/* Right: Timezone Selector & Logout */}
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsTzDropdownOpen(!isTzDropdownOpen)}
+                className="flex items-center gap-1.5 bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.075] rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 transition-colors cursor-pointer"
+                title="Select Display Timezone"
+              >
+                <Globe className="w-3.5 h-3.5 text-zinc-400" />
+                <span className="font-semibold text-zinc-100">{selectedTz}</span>
+                <ChevronDown className="w-3 h-3 text-zinc-400" />
+              </button>
+
+              {isTzDropdownOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsTzDropdownOpen(false)} />
+                  <div className="absolute top-full right-0 mt-2 z-50 w-48 bg-[#181920] border border-white/[0.13] rounded-2xl p-1.5 shadow-2xl">
+                    <div className="px-2.5 py-1 text-[10px] font-semibold text-zinc-400 uppercase tracking-wider border-b border-white/[0.075] mb-1">
+                      Display Timezone
+                    </div>
+                    {TIMEZONE_OPTIONS.map(tz => (
+                      <button
+                        key={tz.key}
+                        type="button"
+                        onClick={() => handleTimezoneChange(tz.key)}
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${selectedTz === tz.key
+                          ? 'bg-[#252730] text-white font-semibold'
+                          : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
+                          }`}
+                      >
+                        <div className="flex flex-col text-left">
+                          <span className="font-bold">{tz.key}</span>
+                          <span className="text-[10px] text-zinc-400">{tz.label}</span>
+                        </div>
+                        {selectedTz === tz.key && <CheckCircle2 className="w-3.5 h-3.5 text-blue-300 shrink-0 ml-1" />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-2.5 py-1.5 bg-white/[0.045] hover:bg-white/[0.09] text-zinc-400 hover:text-zinc-100 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors border border-white/[0.075]"
+              title="Sign Out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Logout</span>
+            </button>
+          </div>
+
+        </div>
+      </header>
+
+      <div className="max-w-7xl w-full mx-auto px-4 lg:px-6 pt-5 pb-24 lg:pb-8 space-y-5 flex-1 flex flex-col">
+
+        {/* 2. SECONDARY FILTER & ACTION TOOLBAR */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center bg-white/[0.045] border border-white/[0.075] rounded-xl p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode('date')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                  viewMode === 'date'
-                    ? 'bg-blue-600 text-white shadow-sm font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${viewMode === 'date'
+                  ? 'bg-[#252730] text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'}`}
                 title="Filter by Calendar Date Window"
               >
                 <Calendar className="w-3.5 h-3.5" />
@@ -1170,11 +1133,9 @@ function App() {
                   setViewMode('run');
                   if (runsList.length === 0) fetchRuns();
                 }}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                  viewMode === 'run'
-                    ? 'bg-blue-600 text-white shadow-sm font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${viewMode === 'run'
+                  ? 'bg-[#252730] text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'}`}
                 title="Filter by Specific Operational Run (5 PM - 2 AM)"
               >
                 <Zap className="w-3.5 h-3.5" />
@@ -1184,21 +1145,20 @@ function App() {
 
             {viewMode === 'run' ? (
               <>
-                {/* Run Selector Dropdown */}
                 <div className="relative">
                   <button
                     type="button"
                     onClick={() => setIsRunDropdownOpen(!isRunDropdownOpen)}
-                    className="flex items-center gap-2 bg-zinc-950 hover:bg-zinc-900 active:bg-zinc-850 border border-blue-500/40 hover:border-blue-500/80 rounded-xl px-3 py-1.5 text-xs text-zinc-100 transition-all shadow-sm group cursor-pointer"
+                    className="flex items-center gap-2 bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.075] rounded-xl px-3 py-1.5 text-xs text-zinc-200 transition-colors cursor-pointer"
                     title="Select Operational Run"
                   >
-                    <span className={`w-2 h-2 rounded-full shrink-0 ${selectedRunObj?.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
-                    <span className="font-semibold text-zinc-100 max-w-[200px] truncate">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${selectedRunObj?.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400/85'}`} />
+                    <span className="font-medium max-w-[180px] truncate">
                       {selectedRunObj?.name || selectedRunId || 'Select Run'}
                     </span>
                     {selectedRunObj?.total_completed !== undefined && (
-                      <span className="text-[10px] bg-zinc-800 text-zinc-300 px-1.5 py-0.5 rounded-md font-mono">
-                        {selectedRunObj.total_completed} applied
+                      <span className="text-[10px] bg-white/[0.06] text-zinc-300 px-1.5 py-0.5 rounded font-mono">
+                        {selectedRunObj.total_completed}
                       </span>
                     )}
                     <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
@@ -1207,8 +1167,8 @@ function App() {
                   {isRunDropdownOpen && (
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setIsRunDropdownOpen(false)} />
-                      <div className="absolute top-full right-0 mt-2 z-50 w-72 bg-[#000000] border border-zinc-800 rounded-2xl p-1.5 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100 max-h-80 overflow-y-auto">
-                        <div className="px-2.5 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider border-b border-zinc-800 mb-1 flex items-center justify-between">
+                      <div className="absolute top-full left-0 mt-2 z-50 w-72 bg-[#181920] border border-white/[0.13] rounded-2xl p-1.5 shadow-2xl max-h-80 overflow-y-auto">
+                        <div className="px-2.5 py-1 text-[10px] font-semibold text-zinc-400 uppercase tracking-wider border-b border-white/[0.075] mb-1 flex items-center justify-between">
                           <span>Select Operational Run</span>
                           <button
                             type="button"
@@ -1216,7 +1176,7 @@ function App() {
                               e.stopPropagation();
                               fetchRuns();
                             }}
-                            className="hover:text-blue-400 transition-colors p-0.5 cursor-pointer"
+                            className="hover:text-blue-300 transition-colors p-0.5 cursor-pointer"
                             title="Refresh Runs List"
                           >
                             <RefreshCw className={`w-3 h-3 ${loadingRuns ? 'animate-spin text-blue-400' : ''}`} />
@@ -1235,24 +1195,23 @@ function App() {
                                 setSelectedRunId(run.run_id);
                                 setIsRunDropdownOpen(false);
                               }}
-                              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs transition-all ${
-                                selectedRunId === run.run_id
-                                  ? 'bg-blue-600 text-white font-semibold shadow-md shadow-blue-600/30'
-                                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
-                              }`}
+                              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs transition-colors ${selectedRunId === run.run_id
+                                ? 'bg-[#252730] text-white font-semibold'
+                                : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
+                                }`}
                             >
                               <div className="flex flex-col text-left">
                                 <div className="flex items-center gap-1.5">
-                                  <span className={`w-1.5 h-1.5 rounded-full ${run.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
-                                  <span className="font-bold">{run.name}</span>
+                                  <span className={`w-1.5 h-1.5 rounded-full ${run.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400/85'}`} />
+                                  <span className="font-semibold">{run.name}</span>
                                 </div>
-                                <span className="text-[10px] opacity-75 font-mono">{run.run_id}</span>
+                                <span className="text-[10px] text-zinc-500 font-mono">{run.run_id}</span>
                               </div>
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded font-mono">
+                                <span className="text-[10px] bg-white/[0.06] px-1.5 py-0.5 rounded font-mono">
                                   {run.total_completed || 0}
                                 </span>
-                                {selectedRunId === run.run_id && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />}
+                                {selectedRunId === run.run_id && <CheckCircle2 className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
                               </div>
                             </button>
                           ))
@@ -1262,7 +1221,6 @@ function App() {
                   )}
                 </div>
 
-                {/* Run Refresh Button */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1270,115 +1228,104 @@ function App() {
                     refreshCurrentStats();
                     fetchErrors();
                   }}
-                  className="px-2.5 py-1.5 bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 rounded-xl text-xs text-zinc-300 hover:text-white transition-all cursor-pointer shadow-sm flex items-center gap-1"
+                  className="p-1.5 bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.075] rounded-xl text-xs text-zinc-300 hover:text-white transition-colors cursor-pointer"
                   title="Refresh Run Metrics"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin text-blue-400' : 'text-zinc-400'}`} />
-                  <span>Refresh</span>
                 </button>
               </>
             ) : (
-              <>
-                {/* Date Range Modal Trigger */}
-                <button
-                  type="button"
-                  onClick={openDatePicker}
-                  className="flex items-center gap-2 bg-zinc-950 hover:bg-zinc-900 active:bg-zinc-850 border border-blue-500/40 hover:border-blue-500/80 rounded-xl px-3 py-1.5 text-xs text-zinc-100 transition-all shadow-sm group cursor-pointer"
-                  title="Filter by Date Range"
-                >
-                  <span className="font-medium text-zinc-200">
-                    {formatFriendly(fromDate)}
-                  </span>
-                  <ArrowRight className="w-3 h-3 text-zinc-400 group-hover:text-blue-400 transition-colors" />
-                  <span className="font-medium text-zinc-200">
-                    {formatFriendly(toDate)}
-                  </span>
-                  <Calendar className="w-3.5 h-3.5 text-blue-400 ml-0.5" />
-                </button>
-
-                {/* Timezone Selector Dropdown */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setIsTzDropdownOpen(!isTzDropdownOpen)}
-                    className="flex items-center gap-1.5 bg-zinc-950 hover:bg-zinc-900 active:bg-zinc-850 border border-zinc-700 hover:border-zinc-500 rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 transition-all shadow-sm cursor-pointer"
-                    title="Select Display Timezone"
-                  >
-                    <Globe className="w-3.5 h-3.5 text-blue-400" />
-                    <span className="font-semibold text-zinc-100">{selectedTz}</span>
-                    <ChevronDown className="w-3 h-3 text-zinc-400" />
-                  </button>
-
-                  {isTzDropdownOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setIsTzDropdownOpen(false)} />
-                      <div className="absolute top-full right-0 mt-2 z-50 w-48 bg-[#000000] border border-zinc-800 rounded-2xl p-1.5 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100">
-                        <div className="px-2.5 py-1 text-[10px] font-bold text-zinc-400 uppercase tracking-wider border-b border-zinc-800 mb-1">
-                          Display Timezone
-                        </div>
-                        {TIMEZONE_OPTIONS.map(tz => (
-                          <button
-                            key={tz.key}
-                            type="button"
-                            onClick={() => handleTimezoneChange(tz.key)}
-                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition-all ${selectedTz === tz.key
-                                ? 'bg-blue-600 text-white font-semibold shadow-md shadow-blue-600/30'
-                                : 'text-zinc-300 hover:text-white hover:bg-zinc-800/80'
-                              }`}
-                          >
-                            <div className="flex flex-col text-left">
-                              <span className="font-bold">{tz.key}</span>
-                              <span className="text-[10px] opacity-75">{tz.label}</span>
-                            </div>
-                            {selectedTz === tz.key && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0 ml-1" />}
-                          </button>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </>
+              <button
+                type="button"
+                onClick={openDatePicker}
+                className="flex items-center gap-2 bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.075] rounded-xl px-3 py-1.5 text-xs text-zinc-200 transition-colors cursor-pointer"
+                title="Filter by Date Range"
+              >
+                <span className="font-medium">{formatFriendly(fromDate)}</span>
+                <ArrowRight className="w-3 h-3 text-zinc-500" />
+                <span className="font-medium">{formatFriendly(toDate)}</span>
+                <Calendar className="w-3.5 h-3.5 text-zinc-400 ml-0.5" />
+              </button>
             )}
+          </div>
 
-            {/* Green Graphs Modal Button */}
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setIsGraphsModalOpen(true)}
-              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-medium rounded-xl px-3 py-1.5 text-xs shadow-md shadow-emerald-950/40 transition-all cursor-pointer"
-              title="Open Performance Analytics & Graphs"
+              onClick={syncClients}
+              disabled={isSyncing}
+              className="px-3 py-1.5 bg-white/[0.045] hover:bg-white/[0.09] text-zinc-200 border border-white/[0.075] rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              title="Sync Clients from CRM"
             >
-              <BarChart3 className="w-3.5 h-3.5 text-emerald-100" />
-              <span>Graphs</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-emerald-400' : 'text-zinc-400'}`} />
+              <span>{isSyncing ? 'Syncing...' : 'Sync Clients'}</span>
             </button>
-          </div>
 
-          {/* Right: Logout Button */}
-          <div className="flex items-center gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsMaintenanceOpen(!isMaintenanceOpen)}
+                className="px-3 py-1.5 bg-white/[0.045] hover:bg-white/[0.09] text-zinc-200 border border-white/[0.075] rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors"
+              >
+                <span>Maintenance</span>
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
+
+              {isMaintenanceOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsMaintenanceOpen(false)} />
+                  <div className="absolute right-0 top-full mt-2 z-50 w-52 bg-[#181920] border border-white/[0.13] rounded-2xl p-1.5 shadow-2xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMaintenanceOpen(false);
+                        archiveOldJobs();
+                      }}
+                      disabled={isArchiving}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.06] transition-colors disabled:opacity-50"
+                    >
+                      <Archive className={`w-3.5 h-3.5 text-amber-300/85 ${isArchiving ? 'animate-spin' : ''}`} />
+                      <span>{isArchiving ? 'Archiving...' : 'Archive Old Jobs'}</span>
+                    </button>
+                    <div className="h-px bg-white/[0.075] my-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMaintenanceOpen(false);
+                        purgeQueue();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs text-rose-300 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Purge Queue</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
             <button
-              onClick={handleLogout}
-              className="px-2.5 py-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors border border-transparent hover:border-zinc-700"
-              title="Sign Out"
+              type="button"
+              onClick={triggerAutomation}
+              disabled={isTriggering}
+              className="px-3.5 py-1.5 bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 border border-blue-500/35 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              title="Start Automation Run"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Logout</span>
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{isTriggering ? 'Starting...' : 'Run Automation'}</span>
             </button>
           </div>
-
         </div>
-      </header>
-
-      <div className="max-w-7xl w-full mx-auto p-4 lg:p-6 space-y-6 flex-1 flex flex-col">
 
         <StatsCards
           stats={currentStats}
           loading={statsQueryState.status === 'loading'}
           error={statsQueryState.status === 'error' ? statsQueryState.error : ''}
+          onSelectErrors={() => setActiveSection('errors')}
         />
 
-        {/* 4. MAIN WORKSPACE (FULL WIDTH) */}
+        {/* 4. MAIN WORKSPACE */}
         <main className="w-full flex-1">
-
-          {/* SECTION 1: ALL STATS (DEFAULT VIEW - CLIENT LIST & BLACKLISTED LIST) */}
           {activeSection === 'all-stats' && <ClientTable
             clients={statsQueryState.data?.clients || []}
             loading={statsQueryState.status === 'loading'}
@@ -1388,10 +1335,9 @@ function App() {
             onOpen={openClientModal}
             onBlacklist={handleBlacklistClient}
             onCredential={handleOpenCredentialPopover}
-            state={{ actionInProgress, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, renderNavMenu, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode }}
+            state={{ actionInProgress, blacklistedList, credCustomEmail, credCustomPass, credPopoverRef, credSelectedType, credShowPass, credUseDefaultPass, fetchBlacklistedClients, formatInTz, handleResetCredentials, handleRestoreClient, handleSaveCredentials, isSavingCreds, loadingBlacklist, openCredentialPopoverId, runningClients, saveCredsError, selectedRunId, selectedRunObj, selectedTz, setCredCustomEmail, setCredCustomPass, setCredSelectedType, setCredShowPass, setCredUseDefaultPass, setOpenCredentialPopoverId, fromDate, toDate, viewMode }}
           />}
 
-          {/* SECTION 2: ERRORS VIEW */}
           {activeSection === 'errors' && <ErrorsView
             errors={currentErrors}
             filteredErrors={filteredErrors}
@@ -1407,7 +1353,6 @@ function App() {
             fromDate={fromDate}
             toDate={toDate}
             formatInTz={formatInTz}
-            renderNavMenu={renderNavMenu}
           />}
 
           {activeSection === 'logs' && <LogsView
@@ -1420,16 +1365,60 @@ function App() {
             logsEndRef={logsEndRef}
             selectedTz={selectedTz}
             formatInTz={formatInTz}
-            renderNavMenu={renderNavMenu}
           />}
 
+          {activeSection === 'graphs' && <GraphsModal
+            inline
+            isOpen={true}
+            onClose={() => setActiveSection('all-stats')}
+            selectedTz={selectedTz}
+            viewMode={viewMode}
+            selectedRunId={selectedRunId}
+            selectedRunObj={selectedRunObj}
+          />}
         </main>
       </div>
 
-      {/* 4. "ALL STATS" POP-UP MODAL (CLIENT SPECIFIC) */}
+      {/* MOBILE BOTTOM TAB BAR */}
+      <nav
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0f1014]/90 backdrop-blur-xl border-t border-white/[0.075] px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] grid grid-cols-4 gap-1"
+        aria-label="Mobile Navigation"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveSection('all-stats')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors ${activeSection === 'all-stats' ? 'bg-white/[0.08] text-zinc-100 font-semibold' : 'text-zinc-500'}`}
+        >
+          <span>Clients</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('errors')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors ${activeSection === 'errors' ? 'bg-white/[0.08] text-zinc-100 font-semibold' : 'text-zinc-500'}`}
+        >
+          <span>Failed ({stats.totals.total_failed || 0})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('logs')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors ${activeSection === 'logs' ? 'bg-white/[0.08] text-zinc-100 font-semibold' : 'text-zinc-500'}`}
+        >
+          <span>Logs</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('graphs')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors ${activeSection === 'graphs' ? 'bg-white/[0.08] text-zinc-100 font-semibold' : 'text-zinc-500'}`}
+        >
+          <span>Graphs</span>
+        </button>
+      </nav>
+
+      {/* 4. "ALL STATS" POP-UP MODAL (BOTTOM SHEET ON MOBILE) */}
       {selectedClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/80 backdrop-blur-md transition-all">
-          <div className="bg-[#000000] border border-zinc-800 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm transition-all">
+          <div className="bg-[#14151a] border border-white/[0.13] rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="sm:hidden w-10 h-1 rounded-full bg-white/20 mx-auto mt-2.5" />
 
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between bg-[#000000]">
@@ -2132,16 +2121,6 @@ function App() {
           </div>
         </div>
       )}
-
-      {/* Fullscreen Analytics Graphs Modal */}
-      <GraphsModal
-        isOpen={isGraphsModalOpen}
-        onClose={() => setIsGraphsModalOpen(false)}
-        selectedTz={selectedTz}
-        viewMode={viewMode}
-        selectedRunId={selectedRunId}
-        selectedRunObj={selectedRunObj}
-      />
 
     </div>
   );

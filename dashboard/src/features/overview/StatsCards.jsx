@@ -1,117 +1,110 @@
-import { AlertOctagon, AlertTriangle, Layers, ShieldCheck, UserCheck, Users, XCircle } from 'lucide-react';
-
-export default function StatsCards({ stats, loading, error }) {
+export default function StatsCards({ stats, loading, error, onSelectErrors }) {
   if (error) {
-    return <div role="alert" className="rounded-xl border border-rose-800/60 bg-rose-950/40 px-4 py-3 text-sm text-rose-300">{error}</div>;
+    return (
+      <div role="alert" className="rounded-2xl border border-rose-500/20 bg-rose-950/20 px-4 py-3 text-sm text-rose-300">
+        {error}
+      </div>
+    );
   }
 
   if (loading) {
-    return <div role="status" className="rounded-xl border border-zinc-800 bg-[#000000] px-4 py-8 text-center text-sm text-zinc-400">Loading overview statistics...</div>;
+    return (
+      <div role="status" className="rounded-2xl border border-white/[0.075] bg-[#111216] px-4 py-8 text-center text-sm text-zinc-400">
+        Loading overview statistics...
+      </div>
+    );
   }
 
+  const activeClients = Number(stats.totals.active_clients) || 0;
+  const clientsCompleted = stats.totals.clients_with_completed !== undefined
+    ? Number(stats.totals.clients_with_completed) || 0
+    : stats.clients.filter(c => (Number(c.completed_count) || 0) > 0).length;
+  const coveragePct = activeClients > 0 ? Math.min(100, Math.round((clientsCompleted / activeClients) * 100)) : 0;
+
+  const totalCompleted = Number(stats.totals.total_completed) || 0;
+  const cleanCompleted = Number(stats.totals.properly_completed) || 0;
+  const zohoSkipped = Number(stats.totals.completed_zoho_skipped) || 0;
+  const cleanPct = totalCompleted > 0 ? Math.round((cleanCompleted / totalCompleted) * 100) : 0;
+  const skippedPct = totalCompleted > 0 ? Math.max(0, 100 - cleanPct) : 0;
+
+  const preflightFailed = Number(stats.totals.total_preflight_failed) || 0;
+  const totalFailed = Number(stats.totals.total_failed) || 0;
+
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 lg:gap-4">
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-3.5">
+      {/* Card 1: Client Coverage */}
+      <div className="bg-[#111216] border border-white/[0.075] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+        <div className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400/85 shrink-0" />
+          <span>Client Coverage</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <h3 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-zinc-100 leading-none">
+            {clientsCompleted}
+            <span className="text-sm sm:text-base font-medium text-zinc-500 ml-1">/ {activeClients}</span>
+          </h3>
+          <span className="text-xs text-zinc-500">{coveragePct}% active</span>
+        </div>
+        <div className="h-[3px] w-full bg-white/[0.06] rounded-full overflow-hidden">
+          <div className="h-full bg-blue-400/55 rounded-full transition-all" style={{ width: `${coveragePct}%` }} />
+        </div>
+      </div>
 
-              {/* Card 1: Active Clients */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-blue-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Active Clients</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-white mt-1">
-                    {stats.totals.active_clients || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">from CRM info</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
-                  <Users className="w-5 h-5" />
-                </div>
-              </div>
+      {/* Card 2: Clean & Zoho Proof */}
+      <div className="bg-[#111216] border border-white/[0.075] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+        <div className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/85 shrink-0" />
+          <span>Clean &amp; Zoho Proof</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <h3 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-zinc-100 leading-none">
+            {cleanCompleted}
+            <span className="text-sm sm:text-base font-medium text-zinc-500 ml-1">/ {totalCompleted}</span>
+          </h3>
+          <span className="text-xs text-zinc-500">{zohoSkipped} skipped</span>
+        </div>
+        <div className="h-[3px] w-full bg-white/[0.06] rounded-full overflow-hidden flex">
+          <div className="h-full bg-emerald-400/60 transition-all" style={{ width: `${cleanPct}%` }} />
+          {zohoSkipped > 0 && (
+            <div className="h-full bg-amber-400/50 transition-all" style={{ width: `${skippedPct}%` }} />
+          )}
+        </div>
+      </div>
 
-              {/* Card 2: Clients with >=1 Completed Job */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-cyan-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Clients Completed</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-cyan-400 mt-1">
-                    {stats.totals.clients_with_completed !== undefined
-                      ? stats.totals.clients_with_completed
-                      : stats.clients.filter(c => (Number(c.completed_count) || 0) > 0).length}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">&ge;1 completed today</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-              </div>
+      {/* Card 3: Preflight Filtered */}
+      <div className="bg-[#111216] border border-white/[0.075] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+        <div className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/85 shrink-0" />
+          <span>Preflight Filtered</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <h3 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-zinc-100 leading-none">
+            {preflightFailed}
+          </h3>
+          <span className="text-xs text-zinc-500">expired / external</span>
+        </div>
+        <p className="text-[11px] text-zinc-500">No apply button detected</p>
+      </div>
 
-              {/* Card 3: Total Completed Jobs */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-indigo-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Completed Jobs</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-white mt-1">
-                    {stats.totals.total_completed || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">in selected date</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
-                  <Layers className="w-5 h-5" />
-                </div>
-              </div>
-
-              {/* Card 4: Completed with Zoho Skipped / Failed */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Zoho Skipped</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-amber-400 mt-1">
-                    {stats.totals.completed_zoho_skipped || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">completed &bull; no proof</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-              </div>
-
-              {/* Card 5: Properly Completed (Clean / Nothing in reason) */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-emerald-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Clean Completed</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-emerald-400 mt-1">
-                    {stats.totals.properly_completed || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">verified Zoho receipt</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-              </div>
-
-              {/* Card 6: Preflight Failed */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Preflight Failed</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-amber-400 mt-1">
-                    {stats.totals.total_preflight_failed || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">no apply button / expired</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                  <AlertOctagon className="w-5 h-5" />
-                </div>
-              </div>
-
-              {/* Card 7: Failed Jobs */}
-              <div className="bg-[#000000] border border-zinc-800 rounded-2xl p-4 flex items-center justify-between shadow-xl relative overflow-hidden group hover:border-rose-500/40 transition-all">
-                <div>
-                  <p className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Failed Jobs</p>
-                  <h3 className="text-2xl font-bold tracking-tight text-rose-400 mt-1">
-                    {stats.totals.total_failed || 0}
-                  </h3>
-                  <p className="text-[10px] text-zinc-500 mt-0.5">execution errors</p>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
-                  <XCircle className="w-5 h-5" />
-                </div>
-              </div>
-
-            </div>
+      {/* Card 4: Execution Failures (clickable) */}
+      <button
+        type="button"
+        onClick={onSelectErrors}
+        className="text-left bg-[#111216] border border-white/[0.075] hover:border-white/[0.14] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer"
+        title="Inspect failed applications"
+      >
+        <div className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-400">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-400/85 shrink-0" />
+          <span>Execution Failures</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+          <h3 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-zinc-100 leading-none">
+            {totalFailed}
+          </h3>
+          <span className="text-xs text-zinc-500">Inspect &rarr;</span>
+        </div>
+        <p className="text-[11px] text-zinc-500">Execution errors in window</p>
+      </button>
+    </div>
   );
 }

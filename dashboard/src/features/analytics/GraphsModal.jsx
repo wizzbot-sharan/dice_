@@ -62,7 +62,8 @@ function getTodayInTz(tz) {
   }
 }
 
-export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewMode = 'date', selectedRunId = null, selectedRunObj = null }) {
+export default function GraphsModal({ isOpen, onClose, inline = false, selectedTz = 'IST', viewMode = 'date', selectedRunId = null, selectedRunObj = null }) {
+  const isActive = inline || isOpen;
   const [showLabels, setShowLabels] = useState(true);
 
   const todayStr = useMemo(() => getTodayInTz(selectedTz), [selectedTz]);
@@ -91,13 +92,13 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
   const [hoveredHour, setHoveredHour] = useState(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (inline || !isOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [inline, isOpen, onClose]);
 
   useEffect(() => {
     setFromDate(monthStartStr);
@@ -107,7 +108,7 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
 
   // Fetch daily histogram
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isActive) return;
     let cancelled = false;
 
     const fetchDaily = async () => {
@@ -131,11 +132,11 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
 
     fetchDaily();
     return () => { cancelled = true; };
-  }, [isOpen, fromDate, toDate, selectedTz]);
+  }, [isActive, fromDate, toDate, selectedTz]);
 
   // Fetch hourly distribution
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isActive) return;
     if (viewMode !== 'run' && !hourlyDate) return;
     let cancelled = false;
 
@@ -162,7 +163,7 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
 
     fetchHourly();
     return () => { cancelled = true; };
-  }, [isOpen, hourlyDate, selectedTz, viewMode, selectedRunId]);
+  }, [isActive, hourlyDate, selectedTz, viewMode, selectedRunId]);
 
   // Metrics
   const totalDailyCompleted = useMemo(() => {
@@ -213,28 +214,34 @@ export default function GraphsModal({ isOpen, onClose, selectedTz = 'IST', viewM
     }
   };
 
-  if (!isOpen) return null;
+  if (!isActive) return null;
+
+  const wrapperClass = inline
+    ? 'bg-[#111216] border border-white/[0.075] rounded-2xl p-4 sm:p-5 text-zinc-100 flex flex-col'
+    : 'fixed inset-0 z-50 bg-[#09090b]/98 backdrop-blur-xl overflow-y-auto text-zinc-100 flex flex-col p-3 sm:p-5 animate-in fade-in duration-150';
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#09090b]/98 backdrop-blur-xl overflow-y-auto text-zinc-100 flex flex-col p-3 sm:p-5 animate-in fade-in duration-150">
+    <div className={wrapperClass}>
       
       {/* Top Compact Navigation Header */}
-      <div className="max-w-7xl w-full mx-auto flex items-center justify-between pb-3 border-b border-zinc-800/80 shrink-0">
+      <div className="max-w-7xl w-full mx-auto flex items-center justify-between pb-3 border-b border-white/[0.075] shrink-0">
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-full bg-zinc-800/90 hover:bg-zinc-700 active:scale-95 text-zinc-300 hover:text-white border border-zinc-700/80 flex items-center justify-center transition-all cursor-pointer shadow group"
-            title="Close (Esc)"
-          >
-            <X className="w-4 h-4 transition-transform group-hover:scale-110" />
-          </button>
+          {!inline && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] active:scale-95 text-zinc-300 hover:text-white border border-white/[0.1] flex items-center justify-center transition-all cursor-pointer group"
+              title="Close (Esc)"
+            >
+              <X className="w-4 h-4 transition-transform group-hover:scale-110" />
+            </button>
+          )}
           
           <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+            <span className="p-1.5 rounded-lg bg-emerald-400/10 border border-emerald-400/20 text-emerald-300">
               <BarChart2 className="w-4 h-4" />
             </span>
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
+            <h1 className="text-base sm:text-lg font-semibold tracking-tight text-zinc-100">
               Automation Performance Analytics
             </h1>
           </div>
