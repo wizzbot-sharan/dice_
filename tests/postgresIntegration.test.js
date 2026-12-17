@@ -109,7 +109,7 @@ test('PostgreSQL integration: schema init and SQL routes work against real Postg
     const countsRes = await fetch(`${base}/api/applications/counts?date=${today}`);
     assert.equal(countsRes.status, 200);
     const countsBody = await countsRes.json();
-    assert.ok(countsBody.counts.some(c => c.applywizz_id === 'AWL_PG_TEST' && c.count >= 1));
+    assert.ok(countsBody.counts.AWL_PG_TEST >= 1);
 
     const appsRes = await fetch(`${base}/api/applications?applywizz_id=AWL_PG_TEST&date=${today}`);
     assert.equal(appsRes.status, 200);
