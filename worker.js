@@ -1,6 +1,5 @@
 require('dotenv').config();
 const { chromium } = require('playwright');
-const { Pool } = require('pg');
 const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
 const cron = require('node-cron');
 const fs = require('fs');
@@ -8,6 +7,8 @@ const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs } = require('./src/automation/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./src/integrations/graphMail');
+const { buildZohoUsersUrl, buildZohoMessageUrl, buildZohoInboxUrl } = require('./src/integrations/zohoMailReader');
+const { shouldCaptureFailureArtifacts, buildFailureS3Keys, formatFailureReason, buildFailureDebugPayload } = require('./src/integrations/failureDiagnostics');
 const { createLoginHandler } = require('./src/http/dashboardAuth');
 const { createJobQueueState } = require('./src/automation/jobQueue');
 const { createApplicationsRouter } = require('./src/http/routes/applications');
@@ -21,36 +22,14 @@ const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 const { runHardCutoff, shouldRunHardCutoff } = require('./src/automation/hardCutoff');
 const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
 const { createSerialOperation, createSingleFlight, createBrowserLaunchOwner } = require('./src/automation/lifecycleCoordination');
+const { createDbPool } = require('./src/db/pool');
+const { createSchemaInitializer } = require('./src/db/schema');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
-let pool = null;
-if (process.env.DATABASE_URL) {
-    const isLocalhost = process.env.DATABASE_URL.includes('localhost') || process.env.DATABASE_URL.includes('127.0.0.1');
-    pool = new Pool({
-        connectionString: process.env.DATABASE_URL,
-        max: parseInt(process.env.DB_POOL_MAX, 10) || 15,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 10000,
-        ...(isLocalhost ? {} : { ssl: { rejectUnauthorized: false } })
-    });
-
-    pool.on('error', (err) => {
-        console.error('[DATABASE POOL ERROR] Unexpected error on idle client:', err.message);
-    });
-}
-
-async function queryDB(text, params) {
-    if (!pool) {
-        throw new Error('DATABASE_URL is not set or database pool is uninitialized.');
-    }
-    const client = await pool.connect();
-    try {
-        const res = await client.query(text, params);
-        return res.rows;
-    } finally {
-        client.release();
-    }
-}
+const { pool, queryDB } = createDbPool({
+    connectionString: process.env.DATABASE_URL,
+    max: parseInt(process.env.DB_POOL_MAX, 10) || 15
+});
 
 // --- IN-MEMORY BATCH LOGGING ---
 let logBuffer = [];
@@ -374,7 +353,7 @@ async function precheckZohoConnections(clientsArray, attempt = 1) {
     const controller = new AbortController();
     const timeout = setTimeout(() => { controller.abort(); }, 150000); // 150s cold-boot timeout
     try {
-        const res = await fetch('https://zoho-mail-reader.onrender.com/api/zoho/ui/users', { signal: controller.signal });
+        const res = await fetch(buildZohoUsersUrl(), { signal: controller.signal });
         clearTimeout(timeout);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -416,7 +395,7 @@ async function fetchMessageDetails(email_id, accountId, msg) {
     const folderId = msg.folderId;
     const messageId = msg.messageId;
 
-    const messageUrl = `https://zoho-mail-reader.onrender.com/api/zoho/ui/message?email=${encodeURIComponent(email_id)}&accountId=${accountId}&folderId=${folderId}&messageId=${messageId}`;
+    const messageUrl = buildZohoMessageUrl({ email: email_id, accountId, folderId, messageId });
     const messageRes = await fetchZohoWithWaitAndRetry(messageUrl);
     if (!messageRes.ok) throw new Error(`HTTP error fetching message! status: ${messageRes.status}`);
 
@@ -441,7 +420,7 @@ async function findMatchingZohoEmail(email_id, jobName, company, submissionTimeM
     const normCleanComp = normalizeText(cleanCompanyName(company));
     const normRawComp = normalizeText(company);
 
-    const inboxUrl = `https://zoho-mail-reader.onrender.com/api/zoho/ui/inbox?email=${encodeURIComponent(email_id)}&limit=10&start=1`;
+    const inboxUrl = buildZohoInboxUrl({ email: email_id, limit: 10, start: 1 });
     const inboxRes = await fetchZohoWithWaitAndRetry(inboxUrl);
     if (!inboxRes.ok) throw new Error(`HTTP error! status: ${inboxRes.status}`);
 
@@ -547,12 +526,19 @@ function launchBackgroundZohoPolling(job, submissionTimeMs) {
 async function runAutomation(job) {
     const { url, applywizz_id, email_id, zoho_connected, job_name, company } = job;
     await updateJobStatus(job, 'PROCESSING');
-    log(applywizz_id, `Starting Dice automation for: ${url}`);
+    const jobLogs = [];
+    const jobLog = (message) => {
+        jobLogs.push(message);
+        if (jobLogs.length > 20) jobLogs.shift();
+        log(applywizz_id, message);
+    };
+    jobLog(`Starting Dice automation for: ${url}`);
 
     let jobStatus = 'Failed';
     let jobReason = 'Unknown error';
     let emailProof = { status: "failed application" };
     let screenshotUrl = null;
+    let currentStage = 'page_load';
 
     let contextOptions = {};
     const newSessionPath = path.join(sessionsDir, `${applywizz_id}_session.json`);
@@ -576,7 +562,8 @@ async function runAutomation(job) {
         await page.goto(url, { waitUntil: 'domcontentloaded' });
         await randomWait(applywizz_id, page, 3000, 6000);
 
-        log(applywizz_id, 'Waiting for Apply button...');
+        currentStage = 'wait_apply_button';
+        jobLog('Waiting for Apply button...');
         const applyButton = page.locator('[data-testid="apply-button"]');
         try {
             await applyButton.waitFor({ state: 'visible', timeout: 15000 });
@@ -588,11 +575,13 @@ async function runAutomation(job) {
             throw new Error("Action aborted: Outside active operating window or cutoff reached.");
         }
 
-        log(applywizz_id, 'Clicking Apply...');
+        currentStage = 'click_apply';
+        jobLog('Clicking Apply...');
         await applyButton.click();
         await randomWait(applywizz_id, page, 5000, 10000);
 
-        log(applywizz_id, 'Checking if login is required or wizard...');
+        currentStage = 'wait_login_or_wizard';
+        jobLog('Checking if login is required or wizard...');
         const emailInput = page.locator('input[name="email"]').first()
             .or(page.locator('input[type="email"]').first())
             .or(page.locator('input[inputmode="email"]').first());
@@ -606,11 +595,12 @@ async function runAutomation(job) {
         const isLoginPage = page.url().includes('/login') || await emailInput.isVisible().catch(() => false);
 
         if (isLoginPage) {
-            log(applywizz_id, 'Login page confirmed via URL/DOM. Proceeding with login flow...');
+            jobLog('Login page confirmed via URL/DOM. Proceeding with login flow...');
             const password = job.password || (clientCredentialsMap.get(applywizz_id)?.dice_password) || process.env.DICE_PASSWORD;
             if (!password) throw new Error("DICE_PASSWORD is not set in .env and no custom password configured");
 
             try {
+                currentStage = 'login_email';
                 await emailInput.fill(email_id);
                 const continueBtn = page.locator('[data-testid="sign-in-button"]')
                     .or(page.locator('button:has-text("Continue with email")'))
@@ -619,17 +609,19 @@ async function runAutomation(job) {
                 await continueBtn.click();
                 await randomWait(applywizz_id, page, 3000, 6000);
 
+                currentStage = 'login_password';
                 const passwordInput = page.locator('input[name="password"]').first();
                 await passwordInput.waitFor({ state: 'visible', timeout: 15000 });
                 await passwordInput.fill(password);
 
-                log(applywizz_id, 'Logging in...');
+                jobLog('Logging in...');
                 const submitPassBtn = page.locator('[data-testid="submit-password"]')
                     .or(page.locator('button[type="submit"]'))
                     .first();
                 await submitPassBtn.click();
                 await randomWait(applywizz_id, page, 5000, 10000);
 
+                currentStage = 'login_post_submit';
                 const afterLoginElement = nextButton.or(submitButton);
                 await afterLoginElement.waitFor({ state: 'visible', timeout: 30000 });
             } catch (err) {
@@ -639,11 +631,11 @@ async function runAutomation(job) {
                 const stillOnLoginUrl = page.url().includes('/login');
 
                 if (stuckOnEmail || stuckOnPassword || stillOnLoginUrl) {
-                    throw new Error("Login Failed: Invalid credentials or account blocked.");
+                    throw new Error(`Login Failed: Invalid credentials or account blocked (${err.message})`);
                 } else {
                     // Login succeeded, but we got intercepted by a random Dice popup or slow network.
                     // We throw a standard error so it only fails THIS job, and doesn't drop the whole client.
-                    throw new Error("Login Timeout: Did not reach Next/Submit button after login.");
+                    throw new Error(`Login Timeout: Did not reach Next/Submit button after login (${err.message})`);
                 }
             }
 
@@ -667,9 +659,10 @@ async function runAutomation(job) {
         let stepCount = 0;
         const maxSteps = 5;
 
-        log(applywizz_id, 'Starting dynamic wizard navigation...');
+        jobLog('Starting dynamic wizard navigation...');
         while (!isSubmitted && stepCount < maxSteps) {
             stepCount++;
+            currentStage = `wizard_step_${stepCount}`;
             const nextOrSubmit = nextButton.or(submitButton);
             await nextOrSubmit.waitFor({ state: 'visible', timeout: 15000 });
 
@@ -677,7 +670,8 @@ async function runAutomation(job) {
                 if (!isWithinOperatingHours() || !isRunActive) {
                     throw new Error("Action aborted: Outside active operating window or cutoff reached.");
                 }
-                log(applywizz_id, `Submit button found (Step ${stepCount}). Clicking Submit...`);
+                currentStage = 'submit_click';
+                jobLog(`Submit button found (Step ${stepCount}). Clicking Submit...`);
                 await submitButton.click();
                 isSubmitted = true;
                 await randomWait(applywizz_id, page, 5000, 10000);
@@ -750,10 +744,86 @@ async function runAutomation(job) {
         }
 
     } catch (error) {
-        log(applywizz_id, `ERROR: ${error.message}`);
+        jobLog(`ERROR [${currentStage}]: ${error.message}`);
         jobStatus = 'Failed';
         jobReason = error.message;
         emailProof = { status: "failed application" };
+
+        if (shouldCaptureFailureArtifacts(error.message)) {
+            let pageUrl = '';
+            let pageTitle = '';
+            let headingText = '';
+            let alertText = '';
+
+            try {
+                pageUrl = page.url() || '';
+                pageTitle = await page.title().catch(() => '');
+                headingText = await page.locator('h1, h2').first().innerText({ timeout: 1000 }).catch(() => '');
+                alertText = await page.locator('[role="alert"], .error, .alert').first().innerText({ timeout: 1000 }).catch(() => '');
+            } catch {
+                // Keep failure reason even when page diagnostics cannot be read.
+            }
+
+            jobReason = formatFailureReason({
+                stage: currentStage,
+                errorMessage: error.message,
+                pageUrl,
+                headingText
+            });
+
+            try {
+                if (s3 && process.env.AWS_BUCKET_NAME && process.env.AWS_S3_BASE_PATH) {
+                    const timestampMs = Date.now();
+                    const { pngKey, jsonKey } = buildFailureS3Keys({
+                        basePath: process.env.AWS_S3_BASE_PATH,
+                        runId: currentRunId,
+                        applywizzId: applywizz_id,
+                        company,
+                        jobName: job_name,
+                        timestamp: timestampMs
+                    });
+
+                    const failureScreenshot = await page.screenshot().catch(() => null);
+                    if (failureScreenshot) {
+                        await s3.send(new PutObjectCommand({
+                            Bucket: process.env.AWS_BUCKET_NAME,
+                            Key: pngKey,
+                            Body: failureScreenshot,
+                            ContentType: 'image/png'
+                        }));
+                        screenshotUrl = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${encodeURI(pngKey)}`;
+                        jobLog(`Failure screenshot uploaded to S3: ${screenshotUrl}`);
+                    }
+
+                    const debugPayload = buildFailureDebugPayload({
+                        runId: currentRunId,
+                        applywizzId: applywizz_id,
+                        emailId: email_id,
+                        jobName: job_name,
+                        company,
+                        jobUrl: url,
+                        stage: currentStage,
+                        errorMessage: error.message,
+                        pageUrl,
+                        pageTitle,
+                        headingText,
+                        alertText,
+                        screenshotUrl,
+                        recentLogs: [...jobLogs],
+                        timestamp: new Date(timestampMs).toISOString()
+                    });
+
+                    await s3.send(new PutObjectCommand({
+                        Bucket: process.env.AWS_BUCKET_NAME,
+                        Key: jsonKey,
+                        Body: JSON.stringify(debugPayload, null, 2),
+                        ContentType: 'application/json'
+                    }));
+                }
+            } catch (diagErr) {
+                jobLog(`WARNING: Failed to upload failure diagnostics to S3: ${diagErr.message}`);
+            }
+        }
 
         if (error.message.includes('Login Failed')) {
             job.fatalLoginError = true;
@@ -1122,134 +1192,18 @@ async function pollAndIngestNewJobs(clientId, runId, pollToken) {
 }
 
 // --- INITIALIZATION ---
-async function initializeDatabase() {
-    sysLog('Initializing PostgreSQL tables if not exist...');
-    await queryDB(`
-        CREATE TABLE IF NOT EXISTS dicev2_sessions (
-            email_id VARCHAR PRIMARY KEY,
-            session_state JSONB
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_live_queue (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            url VARCHAR,
-            status VARCHAR,
-            cooldown_until VARCHAR
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_master_backlog (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            email_id VARCHAR,
-            url VARCHAR
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_applied_jobs (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            url VARCHAR,
-            name VARCHAR,
-            company VARCHAR,
-            status VARCHAR,
-            reason VARCHAR,
-            time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            email_proof JSONB,
-            screenshot TEXT
-        );
-        ALTER TABLE dicev2_applied_jobs ADD COLUMN IF NOT EXISTS screenshot TEXT;
-        ALTER TABLE dicev2_applied_jobs ADD COLUMN IF NOT EXISTS run_id VARCHAR;
-        CREATE TABLE IF NOT EXISTS dicev2_runs (
-            id SERIAL PRIMARY KEY,
-            run_id VARCHAR UNIQUE NOT NULL,
-            name VARCHAR NOT NULL,
-            run_type VARCHAR DEFAULT 'scheduled',
-            status VARCHAR DEFAULT 'running',
-            started_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-            ended_at TIMESTAMP WITH TIME ZONE,
-            target_date DATE NOT NULL,
-            total_completed INT DEFAULT 0,
-            total_failed INT DEFAULT 0,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_dicev2_runs_started_at ON dicev2_runs (started_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_dicev2_applied_jobs_run_id ON dicev2_applied_jobs (run_id);
-        CREATE TABLE IF NOT EXISTS dicev2_logs (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            message TEXT,
-            time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ); 
-        CREATE TABLE IF NOT EXISTS dicev2_client_counters (
-            applywizz_id VARCHAR PRIMARY KEY,
-            completed_count INT DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS trigger_client (
-            applywizz_id VARCHAR PRIMARY KEY,
-            status VARCHAR,
-            triggered_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_blacklisted_clients (
-            applywizz_id VARCHAR PRIMARY KEY,
-            reason TEXT DEFAULT 'Manually excluded',
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_client_credentials (
-            applywizz_id VARCHAR PRIMARY KEY,
-            selected_email VARCHAR NOT NULL,
-            email_type VARCHAR DEFAULT 'company',
-            dice_password VARCHAR,
-            zoho_connected BOOLEAN DEFAULT FALSE,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        ALTER TABLE clients_additional_info ADD COLUMN IF NOT EXISTS personal_email VARCHAR;
-    `);
-
-    try {
-        const blRows = await queryDB("SELECT applywizz_id FROM dicev2_blacklisted_clients");
-        blacklistedClients.clear();
-        for (const r of blRows) {
-            blacklistedClients.add(r.applywizz_id);
-        }
-        if (blacklistedClients.size > 0) {
-            sysLog(`Loaded ${blacklistedClients.size} blacklisted client(s) into memory: ${Array.from(blacklistedClients).join(', ')}`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load blacklisted clients on startup: ${e.message}`);
-    }
-
-    try {
-        const credRows = await queryDB("SELECT applywizz_id, selected_email, email_type, dice_password, zoho_connected FROM dicev2_client_credentials");
-        clientCredentialsMap.clear();
-        for (const r of credRows) {
-            clientCredentialsMap.set(r.applywizz_id, {
-                selected_email: r.selected_email,
-                email_type: r.email_type,
-                dice_password: r.dice_password,
-                zoho_connected: r.zoho_connected
-            });
-        }
-        if (clientCredentialsMap.size > 0) {
-            sysLog(`Loaded ${clientCredentialsMap.size} client credential override(s) into memory.`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load client credentials on startup: ${e.message}`);
-    }
-
-    try {
-        const purgedRows = await queryDB("SELECT applywizz_id FROM trigger_client WHERE status = 'purged'");
-        for (const r of purgedRows) {
-            purgedClientsToday.add(r.applywizz_id);
-        }
-        if (purgedClientsToday.size > 0) {
-            sysLog(`Loaded ${purgedClientsToday.size} previously purged client(s) into memory: ${Array.from(purgedClientsToday).join(', ')}`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load purged clients on startup: ${e.message}`);
-    }
-}
-
 let clientSuccessCounts = {};
 const purgedClientsToday = new Set();
 const blacklistedClients = new Set();
 const clientCredentialsMap = new Map();
+
+const initializeDatabase = createSchemaInitializer({
+    queryDB,
+    sysLog,
+    blacklistedClients,
+    clientCredentialsMap,
+    purgedClientsToday
+});
 
 async function getTodayClientCompletedCount(applywizz_id) {
     try {
