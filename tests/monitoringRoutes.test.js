@@ -96,3 +96,36 @@ test('GET /api/failures/export returns filtered mid-apply failures as JSON and C
         assert.deepEqual(await errRes.json(), { error: 'export query failed' });
     });
 });
+
+test('GET /api/failures/export neutralizes CSV formula injection prefixes', async () => {
+    const formulaRows = [
+        {
+            id: 11,
+            time: '2026-12-17T15:30:00.000Z',
+            run_id: '=CMD()',
+            applywizz_id: '+SUM(1,2)',
+            name: '-1+1',
+            company: '@evil',
+            url: '\thttps://example.com',
+            reason: '\r=HYPERLINK("http://evil")',
+            screenshot: null
+        }
+    ];
+
+    await withServer({
+        queryDB: async () => formulaRows,
+        flushLogs: async () => {},
+        loadScreenshot: async () => null
+    }, async base => {
+        const csvRes = await fetch(`${base}/api/failures/export?format=csv`);
+        assert.equal(csvRes.status, 200);
+        const csvText = await csvRes.text();
+        const dataLine = csvText.split('\n')[1];
+        assert.match(dataLine, /'=CMD\(\)/);
+        assert.match(dataLine, /"'\+SUM\(1,2\)"/);
+        assert.match(dataLine, /'-1\+1/);
+        assert.match(dataLine, /'@evil/);
+        assert.match(dataLine, /'\thttps:\/\/example\.com/);
+        assert.match(dataLine, /"'\r=HYPERLINK\(""http:\/\/evil""\)"/);
+    });
+});

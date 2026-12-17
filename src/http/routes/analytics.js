@@ -1,6 +1,15 @@
 const express = require('express');
 const { TZ_MAP, getTimeFilter } = require('../timeFilter');
 
+function escapeXml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
 function createAnalyticsRouter({ queryDB }) {
     const router = express.Router();
 
@@ -261,13 +270,17 @@ function createAnalyticsRouter({ queryDB }) {
             const nowIso = new Date().toISOString();
 
             if (format === 'xml') {
+                const safeTz = escapeXml(tz);
+                const safeFrom = escapeXml(fromStr);
+                const safeTo = escapeXml(toStr);
+                const safeTargetDate = escapeXml(targetDate);
                 const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<Analytics timezone="${tz}" generatedAt="${nowIso}">
+<Analytics timezone="${safeTz}" generatedAt="${nowIso}">
   <Parameters>
-    <From>${fromStr}</From>
-    <To>${toStr}</To>
-    <Date>${targetDate}</Date>
-    <Timezone>${tz}</Timezone>
+    <From>${safeFrom}</From>
+    <To>${safeTo}</To>
+    <Date>${safeTargetDate}</Date>
+    <Timezone>${safeTz}</Timezone>
   </Parameters>
   <Summary>
     <TotalCompletedJobs>${totalCompletedJobs}</TotalCompletedJobs>
@@ -275,13 +288,13 @@ function createAnalyticsRouter({ queryDB }) {
     <DailyAverageJobs>${dailyAverageJobs}</DailyAverageJobs>
     <PeakDay date="${peakDay.date || ''}" completedJobs="${peakDay.completedJobs}" activeClients="${peakDay.activeClients}" />
   </Summary>
-  <DailyHistogram from="${fromStr}" to="${toStr}" totalDays="${populatedDaily.length}">
+  <DailyHistogram from="${safeFrom}" to="${safeTo}" totalDays="${populatedDaily.length}">
 ${populatedDaily.map(d => `    <Day date="${d.date}">
       <CompletedJobs>${d.completedJobs}</CompletedJobs>
       <ActiveClients>${d.activeClients}</ActiveClients>
     </Day>`).join('\n')}
   </DailyHistogram>
-  <HourlyDistribution date="${targetDate}" totalJobs="${totalHourlyJobs}">
+  <HourlyDistribution date="${safeTargetDate}" totalJobs="${totalHourlyJobs}">
     <PeakHour hour="${peakHour.hour}" completedJobs="${peakHour.completedJobs}" activeClients="${peakHour.activeClients}" />
 ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.timeRange}">
       <CompletedJobs>${h.completedJobs}</CompletedJobs>
@@ -327,7 +340,7 @@ ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.
         } catch (err) {
             if (format === 'xml') {
                 res.type('application/xml');
-                return res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><Error><Message>${err.message}</Message></Error>`);
+                return res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><Error><Message>${escapeXml(err.message)}</Message></Error>`);
             }
             res.status(500).json({ error: err.message });
         }

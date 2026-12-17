@@ -56,6 +56,12 @@ function mapProfileKeys(profile) {
     return mapped;
 }
 
+const APPLYWIZZ_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+function isValidApplywizzId(id) {
+    return typeof id === 'string' && APPLYWIZZ_ID_PATTERN.test(id);
+}
+
 function createControlActions(deps) {
     const {
         queryDB,
@@ -101,6 +107,18 @@ function createControlActions(deps) {
         return snap;
     }
 
+    function invalidateSessionFile(applywizz_id) {
+        const baseDir = path.resolve(sessionsDir);
+        const oldSessionFile = path.resolve(baseDir, `${applywizz_id}_session.json`);
+        const basePrefix = baseDir.endsWith(path.sep) ? baseDir : `${baseDir}${path.sep}`;
+        if (!oldSessionFile.startsWith(basePrefix)) {
+            throw new Error('Invalid session file path');
+        }
+        if (fs.existsSync(oldSessionFile)) {
+            fs.unlinkSync(oldSessionFile);
+        }
+    }
+
     // Purge the entire Master Backlog and Job Queue from RAM instantly
     const purgeQueueAction = async () => {
         try {
@@ -125,6 +143,9 @@ function createControlActions(deps) {
             const { applywizz_id } = body || {};
             if (!applywizz_id) {
                 return { status: 400, body: { error: 'applywizz_id is required' } };
+            }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
             }
 
             // 1. Mark in memory immediately
@@ -192,6 +213,9 @@ function createControlActions(deps) {
             if (!applywizz_id) {
                 return { status: 400, body: { error: 'applywizz_id is required' } };
             }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
+            }
 
             // 1. Insert into database
             await queryDB(`
@@ -235,6 +259,9 @@ function createControlActions(deps) {
             if (!applywizz_id) {
                 return { status: 400, body: { error: 'applywizz_id is required' } };
             }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
+            }
 
             // 1. Remove from database
             await queryDB('DELETE FROM dicev2_blacklisted_clients WHERE applywizz_id = $1', [applywizz_id]);
@@ -261,6 +288,9 @@ function createControlActions(deps) {
             const { applywizz_id, selected_email, email_type, dice_password } = body || {};
             if (!applywizz_id || !selected_email) {
                 return { status: 400, body: { error: 'applywizz_id and selected_email are required.' } };
+            }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
             }
 
             const cleanEmail = selected_email.trim();
@@ -299,10 +329,7 @@ function createControlActions(deps) {
             // 4. Invalidate cached browser sessions for this client (forces fresh login on next run)
             try {
                 await queryDB('DELETE FROM dicev2_sessions WHERE email_id = $1', [cleanEmail]);
-                const oldSessionFile = path.join(sessionsDir, `${applywizz_id}_session.json`);
-                if (fs.existsSync(oldSessionFile)) {
-                    fs.unlinkSync(oldSessionFile);
-                }
+                invalidateSessionFile(applywizz_id);
             } catch (sErr) {
                 sysLog(`[CREDENTIALS] Session invalidation notice for ${applywizz_id}: ${sErr.message}`);
             }
@@ -349,6 +376,9 @@ function createControlActions(deps) {
             if (!applywizz_id) {
                 return { status: 400, body: { error: 'applywizz_id is required' } };
             }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
+            }
 
             // 1. Delete override from DB
             await queryDB('DELETE FROM dicev2_client_credentials WHERE applywizz_id = $1', [applywizz_id]);
@@ -363,10 +393,7 @@ function createControlActions(deps) {
             // 4. Invalidate sessions
             try {
                 await queryDB('DELETE FROM dicev2_sessions WHERE email_id = $1', [defaultEmail]);
-                const oldSessionFile = path.join(sessionsDir, `${applywizz_id}_session.json`);
-                if (fs.existsSync(oldSessionFile)) {
-                    fs.unlinkSync(oldSessionFile);
-                }
+                invalidateSessionFile(applywizz_id);
             } catch (_) { }
 
             // 5. Precheck Zoho for default email
@@ -412,6 +439,9 @@ function createControlActions(deps) {
             const { applywizz_id, extend_cap } = body || {};
             if (!applywizz_id) {
                 return { status: 400, body: { error: 'applywizz_id is required' } };
+            }
+            if (!isValidApplywizzId(applywizz_id)) {
+                return { status: 400, body: { error: 'Invalid applywizz_id format.' } };
             }
 
             if (blacklistedClients.has(applywizz_id)) {
