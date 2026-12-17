@@ -77,6 +77,7 @@ function createDiceRunner({
     }
 
     async function performBrowserRestart() {
+        let shouldResumeQueue = false;
         try {
             const { isRunActive, globalBrowser } = getRunState();
             const runId = getCurrentRunId();
@@ -98,10 +99,11 @@ function createDiceRunner({
             setIsBrowserIdleClosed(false);
 
             sysLog('Browser restarted successfully. Resuming queue...');
-            checkQueue();
+            shouldResumeQueue = true;
         } finally {
             setIsBrowserRestarting(false);
         }
+        if (shouldResumeQueue) checkQueue();
     }
 
     async function runAutomation(job) {

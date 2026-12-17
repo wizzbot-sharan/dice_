@@ -63,7 +63,10 @@ test('performBrowserRestart closes existing browser, relaunches, resets flags, a
         setIsBrowserRestarting: (v) => { isRestarting = v; },
         setIsBrowserIdleClosed: (v) => { isIdleClosed = v; },
         setJobsProcessedSinceRestart: (v) => { jobsSinceRestart = v; },
-        checkQueue: () => { checkQueueCalls += 1; },
+        checkQueue: () => {
+            assert.equal(isRestarting, false);
+            checkQueueCalls += 1;
+        },
         sysLog: () => {}
     });
 
