@@ -313,3 +313,17 @@ test('archiveSummaryAction and archiveScrapedJobsAction handle counts and concur
     assert.equal(ok.body.archived_count, 1);
     assert.equal(state.isArchivingInProgress, false);
 });
+
+test('runClientAction returns 503 when daily cap query fails', async () => {
+    const { deps, logs } = createBaseDeps({
+        getTodayClientCompletedCount: async () => {
+            throw new Error('DB connection lost');
+        }
+    });
+    const actions = createControlActions(deps);
+
+    const res = await actions.runClientAction({ applywizz_id: 'CAP_ERR' });
+    assert.equal(res.status, 503);
+    assert.match(res.body.error, /Unable to verify daily completion cap/);
+    assert.ok(logs.some(msg => msg.includes('[CAP-QUERY ERROR]') && msg.includes('DB connection lost')));
+});

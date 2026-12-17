@@ -450,7 +450,13 @@ function createControlActions(deps) {
                 } };
             }
 
-            const todayCount = await getTodayClientCompletedCount(applywizz_id);
+            let todayCount;
+            try {
+                todayCount = await getTodayClientCompletedCount(applywizz_id);
+            } catch (capErr) {
+                sysLog(`[CAP-QUERY ERROR] Failed to verify daily cap for [${applywizz_id}]: ${capErr.message}`);
+                return { status: 503, body: { error: `Unable to verify daily completion cap for ${applywizz_id}. Please try again.` } };
+            }
             const currentSuccessCounts = getClientSuccessCounts();
             currentSuccessCounts[applywizz_id] = Math.max(currentSuccessCounts[applywizz_id] || 0, todayCount);
             if (todayCount >= 10 && !extend_cap) {
