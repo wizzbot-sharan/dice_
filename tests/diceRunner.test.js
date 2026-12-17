@@ -151,3 +151,86 @@ test('runAutomation records Failed status on no_apply_button and cleans up worke
     assert.equal(activeWorkers, 0);
     assert.equal(checkQueueCalls, 1);
 });
+
+test('runAutomation reads and increments replaced clientSuccessCounts via getClientSuccessCounts across runs', async () => {
+    const initialCounts = {};
+    let clientSuccessCounts = initialCounts;
+    const activeUsers = new Set(['U1']);
+    let liveQueue = [{ id: 1, applywizz_id: 'U1', email_id: 'u1@example.test', url: 'https://dice.com/job/1', status: 'PENDING' }];
+    let backlog = [{ id: 2, applywizz_id: 'U1', email_id: 'u1@example.test', url: 'https://dice.com/job/2', status: 'PENDING' }];
+
+    const makeLocator = (visible) => {
+        const loc = {
+            waitFor: async () => {},
+            isVisible: async () => visible,
+            click: async () => {},
+            first: () => loc,
+            or: (other) => other || loc,
+            filter: () => loc
+        };
+        return loc;
+    };
+    const submitLocator = makeLocator(true);
+    const hiddenLocator = makeLocator(false);
+
+    const fakePage = {
+        goto: async () => {},
+        waitForTimeout: async () => {},
+        url: () => 'https://dice.com/job/1',
+        screenshot: async () => Buffer.from(''),
+        locator: (selector) => {
+            if (selector === 'button') {
+                return {
+                    filter: ({ hasText }) => (hasText.source === '^Submit$' || hasText.source === 'Applied' ? submitLocator : hiddenLocator)
+                };
+            }
+            if (selector.includes('email')) return hiddenLocator;
+            return makeLocator(true);
+        },
+        close: async () => {}
+    };
+    const fakeBrowser = {
+        newContext: async () => ({ newPage: async () => fakePage, close: async () => {} }),
+        isConnected: () => true,
+        close: async () => {}
+    };
+
+    const runner = createDiceRunner({
+        chromium: { launch: async () => fakeBrowser },
+        getRunState: () => ({ isRunActive: true, currentRunId: 'RUN-2026-12-18', globalBrowser: fakeBrowser }),
+        setGlobalBrowser: () => {},
+        isWithinOperatingHours: () => true,
+        queryDB: async () => [],
+        log: () => {},
+        sysLog: () => {},
+        updateJobStatus: async (job, status) => {
+            liveQueue = liveQueue.map(j => (j.id === job.id ? { ...j, status } : j));
+        },
+        getQueues: () => ({ jobQueue: liveQueue, masterBacklog: backlog }),
+        setQueues: ({ live, backlog: nextBacklog }) => {
+            liveQueue = live;
+            backlog = nextBacklog;
+        },
+        getClientSuccessCounts: () => clientSuccessCounts,
+        fatalLoginClients: new Set(),
+        clientCredentialsMap: new Map(),
+        activeUsers,
+        decrementActiveWorkers: () => {},
+        syncLiveQueue: async () => {},
+        syncMasterBacklog: async () => {},
+        printDashboard: () => {},
+        checkQueue: () => {},
+        sessionsDir: '/tmp',
+        fs: { writeFileSync: () => {}, readFileSync: () => '{}' },
+        path: require('path')
+    });
+
+    // Simulate terminateJobRun() reassigning clientSuccessCounts = {} before a new run
+    clientSuccessCounts = { U1: 9 };
+
+    await runner.runAutomation(liveQueue[0]);
+
+    assert.equal(initialCounts.U1, undefined);
+    assert.equal(clientSuccessCounts.U1, 10);
+    assert.deepEqual(backlog, []);
+});

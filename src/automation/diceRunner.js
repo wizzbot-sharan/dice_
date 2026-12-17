@@ -28,6 +28,7 @@ function createDiceRunner({
     setQueues,
     clientCredentialsMap = new Map(),
     clientSuccessCounts = {},
+    getClientSuccessCounts = () => clientSuccessCounts,
     fatalLoginClients = new Set(),
     activeUsers = new Set(),
     decrementActiveWorkers = () => {},
@@ -412,6 +413,7 @@ function createDiceRunner({
             if (context) await context.close().catch(() => {});
 
             const activeRunId = getRunState().currentRunId;
+            const successCounts = getClientSuccessCounts();
             try {
                 await queryDB(`
                     INSERT INTO dicev2_applied_jobs (applywizz_id, url, name, company, status, reason, email_proof, screenshot, run_id)
@@ -420,7 +422,7 @@ function createDiceRunner({
                 log(applywizz_id, `Job Finished with status: ${jobStatus}. Saved to PostgreSQL.`);
 
                 if (jobStatus === 'Completed') {
-                    clientSuccessCounts[applywizz_id] = (clientSuccessCounts[applywizz_id] || 0) + 1;
+                    successCounts[applywizz_id] = (successCounts[applywizz_id] || 0) + 1;
                     await queryDB(`
                         INSERT INTO dicev2_client_counters (applywizz_id, completed_count) 
                         VALUES ($1, 1) 
@@ -435,7 +437,7 @@ function createDiceRunner({
             const { jobQueue, masterBacklog } = getQueues();
             const queueState = createJobQueueState({
                 live: jobQueue, backlog: masterBacklog,
-                successCounts: clientSuccessCounts, fatalLoginClients
+                successCounts, fatalLoginClients
             });
             const outcome = queueState.complete(job, {
                 reason: jobReason, fatalLoginError: !!job.fatalLoginError, isRunActive: getRunState().isRunActive

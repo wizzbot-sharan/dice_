@@ -573,7 +573,7 @@ const { ensureBrowserOpen, performBrowserRestart, runAutomation } = createDiceRu
         masterBacklog = backlog;
     },
     clientCredentialsMap,
-    clientSuccessCounts,
+    getClientSuccessCounts: () => clientSuccessCounts,
     fatalLoginClients,
     activeUsers,
     decrementActiveWorkers: () => { activeWorkers--; },
