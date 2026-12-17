@@ -5,7 +5,8 @@
   "main": "worker.js",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "verify:smoke": "node scripts/verify-smoke.js"
+    "verify:smoke": "node scripts/verify-smoke.js",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "keywords": [],
   "author": "",
