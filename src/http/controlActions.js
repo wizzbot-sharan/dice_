@@ -65,6 +65,7 @@ function createControlActions(deps) {
         clientCredentialsMap = new Map(),
         fatalLoginClients = new Set(),
         clientSuccessCounts = {},
+        getClientSuccessCounts = () => clientSuccessCounts,
         sessionsDir = '',
         fs = nodeFs,
         path = nodePath,
@@ -420,7 +421,8 @@ function createControlActions(deps) {
             }
 
             const todayCount = await getTodayClientCompletedCount(applywizz_id);
-            clientSuccessCounts[applywizz_id] = Math.max(clientSuccessCounts[applywizz_id] || 0, todayCount);
+            const currentSuccessCounts = getClientSuccessCounts();
+            currentSuccessCounts[applywizz_id] = Math.max(currentSuccessCounts[applywizz_id] || 0, todayCount);
             if (todayCount >= 10 && !extend_cap) {
                 return { status: 400, body: {
                     error: `Client ${applywizz_id} has already reached 10 completed applications today.`,
@@ -473,7 +475,7 @@ function createControlActions(deps) {
             const queueState = options.createIntakeQueueState
                 ? options.createIntakeQueueState()
                 : createJobQueueState({
-                    live: getJobQueue(), backlog: getMasterBacklog(), successCounts: clientSuccessCounts
+                    live: getJobQueue(), backlog: getMasterBacklog(), successCounts: currentSuccessCounts
                 });
             const markedQueuedJobs = extend_cap ? queueState.markCapOverrides(jobs, applywizz_id) : 0;
 

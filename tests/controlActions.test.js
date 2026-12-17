@@ -208,6 +208,42 @@ test('runClientAction enforces blacklist and daily cap unless extend_cap is set'
     assert.equal(capped.body.completed_count, 10);
 });
 
+test('runClientAction reads and updates replaced clientSuccessCounts after reset and supports extend_cap happy path', async () => {
+    const initialCounts = { CAP_1: 10 };
+    let currentCounts = initialCounts;
+    const { state, deps } = createBaseDeps({
+        getClientSuccessCounts: () => currentCounts,
+        getTodayClientCompletedCount: async () => 10,
+        precheckZohoConnections: async () => [{ zoho_connected: true }],
+        queryDB: async sql => {
+            if (sql.includes('FROM dice_scraped_jobs')) {
+                return [{
+                    url: 'https://www.dice.com/job-detail/123',
+                    applywizz_id: 'CAP_1',
+                    job_name: 'Backend Engineer',
+                    company: 'Acme',
+                    email_id: 'cap@example.com',
+                    custom_password: null
+                }];
+            }
+            return [];
+        }
+    });
+    const actions = createControlActions(deps);
+
+    // Simulate terminateJobRun() reassigning clientSuccessCounts = {}
+    currentCounts = {};
+
+    const res = await actions.runClientAction({ applywizz_id: 'CAP_1', extend_cap: true });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.applywizz_id, 'CAP_1');
+    assert.equal(res.body.count, 1);
+    assert.equal(currentCounts.CAP_1, 10);
+    assert.equal(initialCounts.CAP_1, 10);
+    assert.equal(state.backlog.length + state.live.length, 1);
+});
+
 test('triggerRunAction rejects when queues are non-empty and starts run when idle', async () => {
     let startedMode = null;
     const { deps: busyDeps } = createBaseDeps({

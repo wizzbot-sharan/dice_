@@ -251,7 +251,6 @@ async function updateJobStatus(job, newStatus) {
 // --- ZOHO LOGIC ---
 const {
     precheckZohoConnections,
-    findMatchingZohoEmail,
     launchBackgroundZohoPolling
 } = createZohoClient({
     fetchImpl: fetch,
@@ -792,7 +791,7 @@ const controlActions = createControlActions({
     purgedClientsToday,
     clientCredentialsMap,
     fatalLoginClients,
-    clientSuccessCounts,
+    getClientSuccessCounts: () => clientSuccessCounts,
     sessionsDir,
     fs,
     path,
