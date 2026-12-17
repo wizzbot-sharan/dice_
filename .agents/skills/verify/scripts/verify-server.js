@@ -120,9 +120,9 @@ function createSeedStore() {
             }
         ],
         logs: [
-            { id: 1, level: 'INFO', message: `[SYSTEM] Seeded verification run ${today} initialized`, created_at: nowIso },
-            { id: 2, level: 'INFO', message: '[AWL_1001] Completed 10 applications (daily cap reached)', created_at: nowIso },
-            { id: 3, level: 'WARN', message: '[AWL_1003] Application failed at submit stage', created_at: nowIso }
+            { id: 1, applywizz_id: 'SYSTEM', message: `Seeded verification run ${today} initialized`, time: nowIso },
+            { id: 2, applywizz_id: 'AWL_1001', message: 'Completed 10 applications (daily cap reached)', time: nowIso },
+            { id: 3, applywizz_id: 'AWL_1003', message: 'Application failed at submit stage', time: nowIso }
         ],
         queue: [
             { applywizz_id: 'AWL_1002', url: 'https://www.dice.com/job-detail/queued-1', status: 'pending' }
@@ -215,36 +215,39 @@ function createSeedStore() {
             return state.appliedJobs.filter(j => j.status === 'Failed');
         }
 
+        // Analytics: total unique clients
+        if (q.includes('COUNT(DISTINCT applywizz_id)::int as total_clients')) {
+            const completed = state.appliedJobs.filter(j => j.status === 'Completed');
+            return [{ total_clients: new Set(completed.map(j => j.applywizz_id)).size }];
+        }
+
         // Analytics: daily
-        if (q.includes('DATE(') && q.includes('AS date') && q.includes('FROM dicev2_applied_jobs')) {
-            const completed = state.appliedJobs.filter(j => j.status === 'Completed').length;
-            const failed = state.appliedJobs.filter(j => j.status === 'Failed').length;
-            return [{ date: today, completed, failed }];
+        if (q.includes('TO_CHAR') && q.toLowerCase().includes('as day') && q.includes('FROM dicev2_applied_jobs')) {
+            const completed = state.appliedJobs.filter(j => j.status === 'Completed');
+            const targetDay = params[2] ? String(params[2]).slice(0, 10) : today;
+            return [{
+                day: targetDay,
+                count: completed.length,
+                clients: new Set(completed.map(j => j.applywizz_id)).size
+            }];
         }
 
         // Analytics: hourly / graph-data
         if (q.includes('EXTRACT(HOUR') && q.includes('FROM dicev2_applied_jobs')) {
             const hour = new Date().getUTCHours();
+            const completed = state.appliedJobs.filter(j => j.status === 'Completed');
+            const clients = new Set(completed.map(j => j.applywizz_id)).size;
             if (q.includes('total_applied')) {
-                return [{ hour, total_applied: state.appliedJobs.filter(j => j.status === 'Completed').length, total_failed: state.appliedJobs.filter(j => j.status === 'Failed').length }];
+                return [{ hour, total_applied: completed.length, total_failed: state.appliedJobs.filter(j => j.status === 'Failed').length }];
             }
-            return [{ hour, completed: state.appliedJobs.filter(j => j.status === 'Completed').length, failed: state.appliedJobs.filter(j => j.status === 'Failed').length }];
-        }
-
-        // Analytics: graph-data summary
-        if (q.includes('FROM dicev2_applied_jobs') && q.includes('GROUP BY')) {
-            return [{
-                date: today,
-                completed: state.appliedJobs.filter(j => j.status === 'Completed').length,
-                failed: state.appliedJobs.filter(j => j.status === 'Failed').length
-            }];
+            return [{ hour, count: completed.length, clients }];
         }
 
         // Public Applications API: daywise
-        if (q.includes('FROM public.dicev2_applied_jobs') && q.includes('GROUP BY submitted_date')) {
+        if (q.includes('FROM public.dicev2_applied_jobs') && q.includes('GROUP BY time::date')) {
             const clientId = params[0];
             const rows = state.appliedJobs.filter(j => j.applywizz_id === clientId && j.status === 'Completed');
-            return rows.length > 0 ? [{ submitted_date: today, count: rows.length }] : [];
+            return rows.length > 0 ? [{ day: today, count: rows.length }] : [];
         }
 
         // Public Applications API: counts
@@ -274,7 +277,7 @@ function createSeedStore() {
                     time_iso: j.time,
                     screenshot: j.screenshot,
                     reason: j.reason,
-                    email_proof: j.email_received ? 'verified' : null
+                    email_proof: j.email_received ? { status: 'verified' } : null
                 }));
         }
 
@@ -284,17 +287,17 @@ function createSeedStore() {
     const actions = {
         listBlacklistedClients: async () => ({
             status: 200,
-            body: Array.from(state.blacklisted).map(id => ({ applywizz_id: id, reason: 'Seeded blacklist entry', blacklisted_at: nowIso }))
+            body: Array.from(state.blacklisted).map(id => ({ applywizz_id: id, reason: 'Seeded blacklist entry', created_at: nowIso }))
         }),
         blacklistClient: async ({ applywizz_id, reason } = {}) => {
             if (!applywizz_id) return { status: 400, body: { error: 'applywizz_id required' } };
             state.blacklisted.add(applywizz_id);
-            state.logs.push({ id: state.logs.length + 1, level: 'INFO', message: `[CONTROL] Blacklisted ${applywizz_id}: ${reason || 'manual'}`, created_at: new Date().toISOString() });
+            state.logs.push({ id: state.logs.length + 1, applywizz_id, message: `Blacklisted ${applywizz_id}: ${reason || 'manual'}`, time: new Date().toISOString() });
             return { status: 200, body: { success: true, applywizz_id } };
         },
         restoreClient: async (applywizz_id) => {
             state.blacklisted.delete(applywizz_id);
-            state.logs.push({ id: state.logs.length + 1, level: 'INFO', message: `[CONTROL] Restored ${applywizz_id}`, created_at: new Date().toISOString() });
+            state.logs.push({ id: state.logs.length + 1, applywizz_id, message: `Restored ${applywizz_id}`, time: new Date().toISOString() });
             return { status: 200, body: { success: true, applywizz_id } };
         },
         saveClientCredentials: async ({ applywizz_id, selected_email, email_type, dice_password } = {}) => {
@@ -326,7 +329,7 @@ function createSeedStore() {
                     }
                 };
             }
-            state.logs.push({ id: state.logs.length + 1, level: 'INFO', message: `[CONTROL] Queued manual run for ${applywizz_id} (extend_cap=${Boolean(extend_cap)})`, created_at: new Date().toISOString() });
+            state.logs.push({ id: state.logs.length + 1, applywizz_id, message: `Queued manual run for ${applywizz_id} (extend_cap=${Boolean(extend_cap)})`, time: new Date().toISOString() });
             return { status: 200, body: { success: true, message: `Queued manual run for ${applywizz_id}` } };
         },
         purgeClient: async ({ applywizz_id } = {}) => {
@@ -335,7 +338,7 @@ function createSeedStore() {
             return { status: 200, body: { success: true, removed: before - state.queue.length } };
         },
         triggerRun: async () => {
-            state.logs.push({ id: state.logs.length + 1, level: 'INFO', message: '[CONTROL] Triggered verification run', created_at: new Date().toISOString() });
+            state.logs.push({ id: state.logs.length + 1, applywizz_id: 'SYSTEM', message: 'Triggered verification run', time: new Date().toISOString() });
             return { status: 200, body: { success: true, message: 'Verification run triggered' } };
         },
         purgeQueue: async () => {

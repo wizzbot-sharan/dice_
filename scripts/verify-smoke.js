@@ -105,6 +105,9 @@ async function runSmoke() {
         await page.waitForSelector('text=Daily');
         const jsonRes = await fetch(`${BASE_URL}/api/analytics/graph-data.json`);
         assert.equal(jsonRes.status, 200);
+        const graphJson = await jsonRes.json();
+        assert.equal(graphJson.summary.totalCompletedJobs, 11);
+        assert.equal(graphJson.summary.totalUniqueClients, 2);
         const xmlRes = await fetch(`${BASE_URL}/api/analytics/graph-data.xml`);
         assert.equal(xmlRes.status, 200);
         console.log('PASS: analytics-graphs');
@@ -113,12 +116,15 @@ async function runSmoke() {
         const today = new Date().toISOString().slice(0, 10);
         const daywiseRes = await fetch(`${BASE_URL}/api/applications/daywise?applywizz_id=AWL_1001`);
         assert.equal(daywiseRes.status, 200);
+        const daywiseBody = await daywiseRes.json();
+        assert.equal(daywiseBody.counts[today], 10);
         const countsRes = await fetch(`${BASE_URL}/api/applications/counts?date=${today}`);
         assert.equal(countsRes.status, 200);
         const listRes = await fetch(`${BASE_URL}/api/applications?applywizz_id=AWL_1001&date=${today}`);
         assert.equal(listRes.status, 200);
         const listBody = await listRes.json();
         assert.equal(listBody.tasks.length, 10);
+        assert.equal(listBody.tasks.some(t => t.is_email_received === true), true);
         const invalidRes = await fetch(`${BASE_URL}/api/applications?applywizz_id=AWL_1001&date=not-a-date`);
         assert.equal(invalidRes.status, 422);
         console.log('PASS: applications-api');

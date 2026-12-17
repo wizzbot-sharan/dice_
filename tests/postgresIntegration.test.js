@@ -43,21 +43,23 @@ test('PostgreSQL integration: schema init and SQL routes work against real Postg
     await initializeDatabase();
 
     const today = new Date().toISOString().slice(0, 10);
+    const seedTime = `${today} 12:00:00`;
     await queryDB(
         `INSERT INTO clients_additional_info (applywizz_id, company_email) VALUES ($1, $2) ON CONFLICT (applywizz_id) DO NOTHING`,
         ['AWL_PG_TEST', 'pgtest@applywizz.com']
     );
     await queryDB(
         `INSERT INTO dicev2_applied_jobs (applywizz_id, name, company, url, status, reason, time)
-         VALUES ($1, $2, $3, $4, 'Completed', '', NOW()),
-                ($1, $5, $3, $6, 'Failed', 'Stage: submit | Error: timeout', NOW())`,
+         VALUES ($1, $2, $3, $4, 'Completed', '', $7::timestamp),
+                ($1, $5, $3, $6, 'Failed', 'Stage: submit | Error: timeout', $7::timestamp)`,
         [
             'AWL_PG_TEST',
             'PG Engineer',
             'PostgresCo',
             'https://www.dice.com/job-detail/pg-test-1',
             'PG SRE',
-            'https://www.dice.com/job-detail/pg-test-2'
+            'https://www.dice.com/job-detail/pg-test-2',
+            seedTime
         ]
     );
 
@@ -80,7 +82,10 @@ test('PostgreSQL integration: schema init and SQL routes work against real Postg
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
 
-    const statsRes = await fetch(`${base}/api/stats?from=${today}&to=${today}&tz=UTC`);
+    const fromTs = encodeURIComponent(`${today} 00:00:00`);
+    const toTs = encodeURIComponent(`${today} 23:59:59`);
+
+    const statsRes = await fetch(`${base}/api/stats?from=${fromTs}&to=${toTs}&tz=UTC`);
     assert.equal(statsRes.status, 200);
     const statsBody = await statsRes.json();
     const pgClient = statsBody.clients.find(c => c.applywizz_id === 'AWL_PG_TEST');
@@ -88,13 +93,15 @@ test('PostgreSQL integration: schema init and SQL routes work against real Postg
     assert.equal(Number(pgClient.completed_count), 1);
     assert.equal(Number(pgClient.failed_count), 1);
 
-    const errorsRes = await fetch(`${base}/api/errors?from=${today}&to=${today}&tz=UTC`);
+    const errorsRes = await fetch(`${base}/api/errors?from=${fromTs}&to=${toTs}&tz=UTC`);
     assert.equal(errorsRes.status, 200);
     const errorsBody = await errorsRes.json();
     assert.ok(errorsBody.some(e => e.applywizz_id === 'AWL_PG_TEST'));
 
-    const dailyRes = await fetch(`${base}/api/analytics/daily?from=${today}&to=${today}&tz=UTC`);
+    const dailyRes = await fetch(`${base}/api/analytics/daily?from=${fromTs}&to=${toTs}&tz=UTC`);
     assert.equal(dailyRes.status, 200);
+    const dailyBody = await dailyRes.json();
+    assert.ok(dailyBody.some(r => r.day === today && Number(r.count) >= 1));
 
     const hourlyRes = await fetch(`${base}/api/analytics/hourly?date=${today}&tz=UTC`);
     assert.equal(hourlyRes.status, 200);
