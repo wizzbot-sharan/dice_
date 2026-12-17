@@ -4,7 +4,8 @@
   "description": "",
   "main": "worker.js",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "verify:smoke": "node scripts/verify-smoke.js"
   },
   "keywords": [],
   "author": "",
