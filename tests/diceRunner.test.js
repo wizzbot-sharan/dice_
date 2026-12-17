@@ -234,3 +234,100 @@ test('runAutomation reads and increments replaced clientSuccessCounts via getCli
     assert.equal(clientSuccessCounts.U1, 10);
     assert.deepEqual(backlog, []);
 });
+
+test('performBrowserRestart resets isBrowserRestarting when outside operating hours or ensureBrowserOpen returns null', async () => {
+    let isRestarting = true;
+    const runnerOutsideHours = createDiceRunner({
+        chromium: { launch: async () => null },
+        getRunState: () => ({ isRunActive: true, currentRunId: 'run-1', globalBrowser: null }),
+        setGlobalBrowser: () => {},
+        isCurrentRun: (runId) => runId === 'run-1',
+        isWithinOperatingHours: () => false,
+        setIsBrowserRestarting: (v) => { isRestarting = v; },
+        sysLog: () => {}
+    });
+
+    await runnerOutsideHours.performBrowserRestart();
+    assert.equal(isRestarting, false);
+
+    isRestarting = true;
+    const runnerNullBrowser = createDiceRunner({
+        chromium: { launch: async () => null },
+        getRunState: () => ({ isRunActive: true, currentRunId: 'run-2', globalBrowser: null }),
+        setGlobalBrowser: () => {},
+        isCurrentRun: (runId) => runId === 'run-2',
+        isWithinOperatingHours: () => true,
+        setIsBrowserRestarting: (v) => { isRestarting = v; },
+        sysLog: () => {}
+    });
+
+    await runnerNullBrowser.performBrowserRestart();
+    assert.equal(isRestarting, false);
+});
+
+test('runAutomation cleans up activeUsers, activeWorkers, and context when globalBrowser is null or newContext/newPage throws', async () => {
+    async function runWithBrowser(globalBrowser) {
+        const activeUsers = new Set(['U1']);
+        let activeWorkers = 1;
+        let checkQueueCalls = 0;
+        let liveQueue = [{ id: 1, applywizz_id: 'U1', url: 'https://dice.com/job/1', status: 'PENDING' }];
+        let backlog = [];
+
+        const runner = createDiceRunner({
+            chromium: { launch: async () => globalBrowser },
+            getRunState: () => ({ isRunActive: true, currentRunId: 'RUN-1', globalBrowser }),
+            setGlobalBrowser: () => {},
+            isWithinOperatingHours: () => true,
+            queryDB: async () => [],
+            log: () => {},
+            sysLog: () => {},
+            updateJobStatus: async (job, status) => {
+                liveQueue = liveQueue.map(j => (j.id === job.id ? { ...j, status } : j));
+            },
+            getQueues: () => ({ jobQueue: liveQueue, masterBacklog: backlog }),
+            setQueues: ({ live, backlog: nextBacklog }) => {
+                liveQueue = live;
+                backlog = nextBacklog;
+            },
+            clientSuccessCounts: {},
+            fatalLoginClients: new Set(),
+            clientCredentialsMap: new Map(),
+            activeUsers,
+            decrementActiveWorkers: () => { activeWorkers -= 1; },
+            syncLiveQueue: async () => {},
+            syncMasterBacklog: async () => {},
+            printDashboard: () => {},
+            checkQueue: () => { checkQueueCalls += 1; },
+            sessionsDir: '/tmp',
+            fs: { writeFileSync: () => {}, readFileSync: () => '{}' },
+            path: require('path')
+        });
+
+        await runner.runAutomation(liveQueue[0]);
+        return { activeUsers, activeWorkers, checkQueueCalls };
+    }
+
+    const nullRes = await runWithBrowser(null);
+    assert.equal(nullRes.activeUsers.has('U1'), false);
+    assert.equal(nullRes.activeWorkers, 0);
+    assert.equal(nullRes.checkQueueCalls, 1);
+
+    const newContextErrRes = await runWithBrowser({
+        newContext: async () => { throw new Error('context launch failed'); }
+    });
+    assert.equal(newContextErrRes.activeUsers.has('U1'), false);
+    assert.equal(newContextErrRes.activeWorkers, 0);
+    assert.equal(newContextErrRes.checkQueueCalls, 1);
+
+    let contextClosed = false;
+    const newPageErrRes = await runWithBrowser({
+        newContext: async () => ({
+            newPage: async () => { throw new Error('page creation failed'); },
+            close: async () => { contextClosed = true; }
+        })
+    });
+    assert.equal(contextClosed, true);
+    assert.equal(newPageErrRes.activeUsers.has('U1'), false);
+    assert.equal(newPageErrRes.activeWorkers, 0);
+    assert.equal(newPageErrRes.checkQueueCalls, 1);
+});

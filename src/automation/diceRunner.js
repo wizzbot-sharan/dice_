@@ -77,28 +77,31 @@ function createDiceRunner({
     }
 
     async function performBrowserRestart() {
-        const { isRunActive, globalBrowser } = getRunState();
-        const runId = getCurrentRunId();
-        if (!runId || !isRunActive || !isWithinOperatingHours()) return;
         try {
-            if (globalBrowser) {
-                sysLog('Closing Chromium to clear Memory/RAM leak...');
-                await globalBrowser.close().catch(() => {});
-                setGlobalBrowser(null);
+            const { isRunActive, globalBrowser } = getRunState();
+            const runId = getCurrentRunId();
+            if (!runId || !isRunActive || !isWithinOperatingHours()) return;
+            try {
+                if (globalBrowser) {
+                    sysLog('Closing Chromium to clear Memory/RAM leak...');
+                    await globalBrowser.close().catch(() => {});
+                    setGlobalBrowser(null);
+                }
+            } catch (e) {
+                sysLog(`Error closing browser: ${e.message}`);
             }
-        } catch (e) {
-            sysLog(`Error closing browser: ${e.message}`);
+
+            sysLog('Relaunching fresh Chromium instance...');
+            if (!await ensureBrowserOpen(runId) || !isRunCurrent(runId) || !getRunState().isRunActive || !isWithinOperatingHours()) return;
+
+            setJobsProcessedSinceRestart(0);
+            setIsBrowserIdleClosed(false);
+
+            sysLog('Browser restarted successfully. Resuming queue...');
+            checkQueue();
+        } finally {
+            setIsBrowserRestarting(false);
         }
-
-        sysLog('Relaunching fresh Chromium instance...');
-        if (!await ensureBrowserOpen(runId) || !isRunCurrent(runId) || !getRunState().isRunActive || !isWithinOperatingHours()) return;
-
-        setJobsProcessedSinceRestart(0);
-        setIsBrowserRestarting(false);
-        setIsBrowserIdleClosed(false);
-
-        sysLog('Browser restarted successfully. Resuming queue...');
-        checkQueue();
     }
 
     async function runAutomation(job) {
@@ -132,11 +135,17 @@ function createDiceRunner({
             log(applywizz_id, `Failed to fetch session from DB: ${dbErr.message}`);
         }
 
-        const { globalBrowser } = getRunState();
-        const context = await globalBrowser.newContext(contextOptions);
-        const page = await context.newPage();
+        let context = null;
+        let page = null;
 
         try {
+            const { globalBrowser } = getRunState();
+            if (!globalBrowser) {
+                throw new Error('Browser is not open');
+            }
+            context = await globalBrowser.newContext(contextOptions);
+            page = await context.newPage();
+
             await page.goto(url, { waitUntil: 'domcontentloaded' });
             await randomWait(applywizz_id, page, 3000, 6000);
 
@@ -363,7 +372,7 @@ function createDiceRunner({
                             timestamp: timestampMs
                         });
 
-                        const failureScreenshot = await page.screenshot().catch(() => null);
+                        const failureScreenshot = page ? await page.screenshot().catch(() => null) : null;
                         if (failureScreenshot) {
                             await s3.send(new PutObjectCommand({
                                 Bucket: process.env.AWS_BUCKET_NAME,
