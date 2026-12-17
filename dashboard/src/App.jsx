@@ -176,18 +176,22 @@ function App() {
   const [selectedClient, setSelectedClient] = useState(null); // { applywizz_id, company_email }
   const [clientJobs, setClientJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const clientJobsRequestIdRef = useRef(0);
   const [clientFilter, setClientFilter] = useState('all'); // 'all' | 'completed' | 'zoho_skipped' | 'clean' | 'failed'
   const [previewScreenshot, setPreviewScreenshot] = useState(null); // { id, name, company, time, url }
   const [screenshotZoomed, setScreenshotZoomed] = useState(false);
 
+  const closePreviewScreenshot = () => {
+    setPreviewScreenshot(null);
+    setScreenshotZoomed(false);
+  };
+
   useEffect(() => {
-    if (!previewScreenshot) {
-      setScreenshotZoomed(false);
-      return;
-    }
+    if (!previewScreenshot) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setPreviewScreenshot(null);
+        setScreenshotZoomed(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -463,21 +467,19 @@ function App() {
     }
   };
 
-  const fetchRuns = async () => {
+  const fetchRuns = useCallback(async () => {
     setLoadingRuns(true);
     try {
       const data = await requestJson('/api/runs');
       if (Array.isArray(data) && data.length > 0) {
         setRunsList(data);
-        if (!selectedRunId) {
-          setSelectedRunId(data[0].run_id);
-        }
+        setSelectedRunId(prev => prev || data[0].run_id);
       }
     } catch (e) {
       console.error('Error fetching runs:', e);
     }
     setLoadingRuns(false);
-  };
+  }, []);
 
   const fetchStats = useCallback(async () => {
     const queryKey = statsQueryKey;
@@ -529,8 +531,8 @@ function App() {
     });
   };
 
-  const fetchErrors = async () => {
-    const queryKey = errorsQueryKey;
+  const fetchErrors = useCallback(async () => {
+    const queryKey = JSON.stringify([selectedTz, viewMode, selectedRunId, fromDate, toDate]);
     const requestId = ++errorsRequestIdRef.current;
     setLoadingErrors(true);
     setErrorsError('');
@@ -556,14 +558,14 @@ function App() {
         setLoadingErrors(false);
       }
     }
-  };
+  }, [fromDate, selectedRunId, selectedTz, toDate, viewMode]);
 
-  const fetchLogs = () => refreshLogs(() => requestJson('/api/logs'), {
+  const fetchLogs = useCallback(() => refreshLogs(() => requestJson('/api/logs'), {
     setLogs,
     setError: setLogsError
-  });
+  }), []);
 
-  const fetchBlacklistedClients = async () => {
+  const fetchBlacklistedClients = useCallback(async () => {
     setLoadingBlacklist(true);
     try {
       const data = await requestJson('/api/blacklisted-clients');
@@ -572,7 +574,7 @@ function App() {
       console.error('Error fetching blacklisted clients:', err);
     }
     setLoadingBlacklist(false);
-  };
+  }, []);
 
   const formatFriendly = (isoStr) => {
     if (!isoStr) return '';
@@ -601,10 +603,10 @@ function App() {
     setIsDatePickerOpen(false);
   };
 
-  const openClientModal = async (client) => {
-    setSelectedClient(client);
+  const loadClientJobs = useCallback(async (client) => {
+    if (!client) return;
+    const requestId = ++clientJobsRequestIdRef.current;
     setClientJobs([]);
-    setClientFilter('all');
     setLoadingJobs(true);
     let url = `/api/jobs/${encodeURIComponent(client.applywizz_id)}?tz=${encodeURIComponent(selectedTz)}`;
     if (viewMode === 'run' && selectedRunId) {
@@ -614,11 +616,26 @@ function App() {
     }
     try {
       const data = await requestJson(url);
+      if (requestId !== clientJobsRequestIdRef.current) return;
       setClientJobs(Array.isArray(data) ? data : []);
     } catch (e) {
+      if (requestId !== clientJobsRequestIdRef.current) return;
       console.error('Error loading client jobs:', e);
+    } finally {
+      if (requestId === clientJobsRequestIdRef.current) {
+        setLoadingJobs(false);
+      }
     }
-    setLoadingJobs(false);
+  }, [fromDate, selectedRunId, selectedTz, toDate, viewMode]);
+
+  const openClientModal = (client) => {
+    setSelectedClient(client);
+    setClientFilter('all');
+  };
+
+  const closeClientModal = () => {
+    clientJobsRequestIdRef.current += 1;
+    setSelectedClient(null);
   };
 
   const handleConfirmPurge = async () => {
@@ -847,22 +864,36 @@ function App() {
 
   // Reactive data fetching
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchRuns();
-      fetchStats();
-      fetchErrors();
-      fetchLogs();
-      fetchBlacklistedClients();
-      const interval = setInterval(fetchLogs, 4000);
-      return () => clearInterval(interval);
-    }
-  }, [isAuthenticated, fromDate, toDate, selectedTz, viewMode, selectedRunId]);
+    if (!isAuthenticated) return;
+    const loadDashboardData = async () => {
+      await Promise.all([
+        fetchRuns(),
+        fetchStats(),
+        fetchErrors(),
+        fetchLogs(),
+        fetchBlacklistedClients()
+      ]);
+    };
+    loadDashboardData();
+  }, [isAuthenticated, fetchRuns, fetchStats, fetchErrors, fetchLogs, fetchBlacklistedClients]);
 
   useEffect(() => {
-    if (selectedClient) {
-      openClientModal(selectedClient);
-    }
-  }, [selectedTz]);
+    if (!isAuthenticated || activeSection !== 'logs') return;
+    const pollLogs = async () => {
+      await fetchLogs();
+    };
+    pollLogs();
+    const interval = setInterval(fetchLogs, 4000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated, activeSection, fetchLogs]);
+
+  useEffect(() => {
+    if (!selectedClient) return;
+    const reloadClientJobs = async () => {
+      await loadClientJobs(selectedClient);
+    };
+    reloadClientJobs();
+  }, [selectedClient, loadClientJobs]);
 
   // Derived Client Modal Stats
   const clientCompleted = clientJobs.filter(j => j.status === 'Completed').length;
@@ -1368,6 +1399,7 @@ function App() {
           />}
 
           {activeSection === 'graphs' && <GraphsModal
+            key={selectedTz}
             inline
             isOpen={true}
             onClose={() => setActiveSection('all-stats')}
@@ -1434,7 +1466,7 @@ function App() {
               </div>
 
               <button
-                onClick={() => setSelectedClient(null)}
+                onClick={closeClientModal}
                 className="p-1.5 hover:bg-zinc-800 rounded-xl text-zinc-400 hover:text-zinc-100 transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -2044,7 +2076,7 @@ function App() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-150">
           <div
             className="fixed inset-0"
-            onClick={() => setPreviewScreenshot(null)}
+            onClick={closePreviewScreenshot}
           />
 
           <div className="relative z-10 w-full max-w-5xl h-[90vh] max-h-[90vh] bg-[#000000] border border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
@@ -2095,7 +2127,7 @@ function App() {
                 </a>
                 <button
                   type="button"
-                  onClick={() => setPreviewScreenshot(null)}
+                  onClick={closePreviewScreenshot}
                   className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-100 transition-colors"
                   title="Close preview (Esc)"
                 >

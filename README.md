@@ -12,10 +12,11 @@ The dashboard retains controls for starting or stopping runs, running a client, 
 
 ## Source layout
 
-- `worker.js` is the service entry point and owns runtime wiring, PostgreSQL initialization, queue state, Playwright work, schedules, and `app.listen()`.
-- `src/automation/` contains queue, schedule, polling-scope, polling-lifecycle, and fresh-job query helpers.
-- `src/http/` contains the Express app factory, auth handler, shared time filters, and route modules for applications, analytics, monitoring, and controls.
-- `src/integrations/graphMail.js` contains Microsoft Graph mail support.
+- `worker.js` is the service entry point and owns runtime wiring, queue state, schedules, and `app.listen()`.
+- `src/db/` contains PostgreSQL pool (`pool.js`) and schema initialization (`schema.js`).
+- `src/automation/` contains Playwright Dice runner (`diceRunner.js`), queue, schedule, polling-scope, polling-lifecycle, hard-cutoff, and fresh-job query helpers.
+- `src/http/` contains the Express app factory, auth handler, control actions (`controlActions.js`), shared time filters, and route modules for applications, analytics, monitoring, and controls.
+- `src/integrations/` contains Microsoft Graph mail (`graphMail.js`), Zoho mail/receipts (`zohoMail.js`, `zohoMailReader.js`), and failure diagnostics (`failureDiagnostics.js`).
 - `dashboard/src/` contains the React app, API helpers, and feature components. `dashboard/public/` contains source assets.
 - `tests/` contains the Node test suite. `scripts/` contains screenshot maintenance utilities.
 - Vite builds the dashboard into `dashboard/dist/`; the Docker build copies that output to root `public/`, which Express serves.
@@ -33,13 +34,13 @@ cd ..
 node --expose-gc worker.js
 ```
 
-For dashboard development, run `cd dashboard && npm run dev`; Vite serves on port 5173 and proxies `/api` to port 3000. Build with `cd dashboard && npm run build`. Backend tests run with `node --test tests/*.test.js`; dashboard checks are `cd dashboard && npm run lint` and `cd dashboard && npm run build`. Root `npm test` is a placeholder and is not the backend test command.
+For dashboard development, run `cd dashboard && npm run dev`; Vite serves on port 5173 and proxies `/api` to port 3000. Build with `cd dashboard && npm run build`. Backend tests run with `npm test` (`node --test tests/*.test.js`); dashboard checks are `cd dashboard && npm run lint` and `cd dashboard && npm run build`.
 
 ## Docker and Railway
 
 The multi-stage `Dockerfile` builds the dashboard, installs the backend in the Playwright image, copies the dashboard build to root `public/`, and starts `node --expose-gc worker.js`. Railway service settings are managed outside this repository.
 
-`DATABASE_URL` is needed for database initialization. Other code-referenced configuration names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. Azure credentials here are for Microsoft Graph mail. Configure optional integrations only when using their code paths. Never commit `.env` or secret values.
+`DATABASE_URL` is needed for database initialization. Other code-referenced configuration names are `PORT`, `DB_POOL_MAX`, `CRON_SCHEDULE`, `HEADLESS`, `DICE_PASSWORD`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `ZOHO_MAIL_READER_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_BUCKET_NAME`, `AWS_S3_BASE_PATH`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAIL_SENDER`, and `MAIL_RECEIVERS`. Azure credentials here are for Microsoft Graph mail. Configure optional integrations only when using their code paths. Never commit `.env` or secret values.
 
 ## HTTP API
 

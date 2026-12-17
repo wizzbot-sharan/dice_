@@ -1,6 +1,5 @@
 require('dotenv').config();
 const { chromium } = require('playwright');
-const { Pool } = require('pg');
 const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
 const cron = require('node-cron');
 const fs = require('fs');
@@ -8,49 +7,31 @@ const path = require('path');
 const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs } = require('./src/automation/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./src/integrations/graphMail');
+const zohoMailReader = require('./src/integrations/zohoMailReader');
+const { createZohoClient } = require('./src/integrations/zohoMail');
+const { createDiceRunner } = require('./src/automation/diceRunner');
 const { createLoginHandler } = require('./src/http/dashboardAuth');
 const { createJobQueueState } = require('./src/automation/jobQueue');
 const { createApplicationsRouter } = require('./src/http/routes/applications');
 const { createAnalyticsRouter } = require('./src/http/routes/analytics');
 const { createMonitoringRouter } = require('./src/http/routes/monitoring');
 const { createControlsRouter } = require('./src/http/routes/controls');
+const { createControlActions } = require('./src/http/controlActions');
 const { createApp } = require('./src/http/app');
 const { getTargetCycleDate, isWithinOperatingHours } = require('./src/automation/schedule');
 const { buildFreshJobsQuery } = require('./src/automation/jobSource');
 const { createPollLifecycle } = require('./src/automation/pollLifecycle');
 const { runHardCutoff, shouldRunHardCutoff } = require('./src/automation/hardCutoff');
 const { completeScheduledMerge } = require('./src/automation/scheduledMergeHandoff');
-const { createSerialOperation, createSingleFlight, createBrowserLaunchOwner } = require('./src/automation/lifecycleCoordination');
+const { createSerialOperation, createSingleFlight } = require('./src/automation/lifecycleCoordination');
+const { createDbPool } = require('./src/db/pool');
+const { createSchemaInitializer } = require('./src/db/schema');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
-let pool = null;
-if (process.env.DATABASE_URL) {
-    const isLocalhost = process.env.DATABASE_URL.includes('localhost') || process.env.DATABASE_URL.includes('127.0.0.1');
-    pool = new Pool({
-        connectionString: process.env.DATABASE_URL,
-        max: parseInt(process.env.DB_POOL_MAX, 10) || 15,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 10000,
-        ...(isLocalhost ? {} : { ssl: { rejectUnauthorized: false } })
-    });
-
-    pool.on('error', (err) => {
-        console.error('[DATABASE POOL ERROR] Unexpected error on idle client:', err.message);
-    });
-}
-
-async function queryDB(text, params) {
-    if (!pool) {
-        throw new Error('DATABASE_URL is not set or database pool is uninitialized.');
-    }
-    const client = await pool.connect();
-    try {
-        const res = await client.query(text, params);
-        return res.rows;
-    } finally {
-        client.release();
-    }
-}
+const { pool, queryDB } = createDbPool({
+    connectionString: process.env.DATABASE_URL,
+    max: parseInt(process.env.DB_POOL_MAX, 10) || 15
+});
 
 // --- IN-MEMORY BATCH LOGGING ---
 let logBuffer = [];
@@ -130,13 +111,6 @@ const singleFlightDailyRun = createSingleFlight();
 const pollLifecycle = createPollLifecycle({
     onPoll: pollAndIngestNewJobs,
     onScopeWidened: () => { consecutiveEmptyPolls = 0; }
-});
-const launchBrowserForRun = createBrowserLaunchOwner({
-    getBrowser: () => globalBrowser,
-    publishBrowser: browser => { globalBrowser = browser; },
-    isCurrent: runId => pollLifecycle.isCurrent(runId),
-    isWithinOperatingHours,
-    launchBrowser: () => chromium.launch({ headless: process.env.HEADLESS !== 'false' })
 });
 
 function getOrCreateDailyRun(targetDate = getTargetCycleDate()) {
@@ -274,581 +248,21 @@ async function updateJobStatus(job, newStatus) {
     await syncLiveQueue();
 }
 
-async function randomWait(applywizz_id, page, minMs, maxMs) {
-    const delay = Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
-    log(applywizz_id, `[Wait] Sleeping for ${(delay / 1000).toFixed(1)}s...`);
-    await page.waitForTimeout(delay);
-}
-
-// --- TEXT PARSING HELPERS ---
-function normalizeText(str) {
-    if (!str) return '';
-    return str.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function extractCleanText(html) {
-    if (!html) return '';
-    let text = html;
-    text = text.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '');
-    text = text.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '');
-    text = text.replace(/<br\s*[\/]?>/gi, '\n');
-    text = text.replace(/<\/div>|<\/p>|<\/tr>|<\/h[1-6]>/gi, '\n');
-    text = text.replace(/<[^>]*>?/gm, '');
-    text = text.replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>');
-    text = text.replace(/\n\s*\n/g, '\n\n').trim();
-    return text;
-}
-
-function cleanCompanyName(company) {
-    if (!company) return '';
-    return company
-        .replace(/\b(llp|llc|inc|corp|corporation|technologies|technology|tech|pvt|ltd|limited|services|group|holdings|solutions)\b/gi, '')
-        .replace(/[^a-zA-Z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-}
-
-// --- ZOHO CONCURRENCY & RETRY HELPERS ---
-class ZohoConcurrencyLimiter {
-    constructor(maxConcurrent = 2) {
-        this.maxConcurrent = maxConcurrent;
-        this.currentRunning = 0;
-        this.queue = [];
-    }
-
-    async acquire() {
-        if (this.currentRunning < this.maxConcurrent) {
-            this.currentRunning++;
-            return;
-        }
-        await new Promise(resolve => this.queue.push(resolve));
-        this.currentRunning++;
-    }
-
-    release() {
-        this.currentRunning--;
-        if (this.queue.length > 0) {
-            const next = this.queue.shift();
-            next();
-        }
-    }
-}
-const zohoLimiter = new ZohoConcurrencyLimiter(2);
-
-async function fetchZohoWithWaitAndRetry(url, maxRetries = 3) {
-    await zohoLimiter.acquire();
-    try {
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            try {
-                const res = await fetch(url);
-                if (res.status >= 500 && attempt < maxRetries) {
-                    const waitMs = attempt * 5000;
-                    sysLog(`[ZOHO-API] Received HTTP ${res.status}. Waiting ${waitMs / 1000}s before retry (Attempt ${attempt}/${maxRetries})...`);
-                    await new Promise(r => setTimeout(r, waitMs));
-                    continue;
-                }
-                return res;
-            } catch (err) {
-                if (attempt < maxRetries) {
-                    const waitMs = attempt * 5000;
-                    sysLog(`[ZOHO-API] Network error (${err.message}). Waiting ${waitMs / 1000}s before retry...`);
-                    await new Promise(r => setTimeout(r, waitMs));
-                    continue;
-                }
-                throw err;
-            }
-        }
-    } finally {
-        zohoLimiter.release();
-    }
-}
-
 // --- ZOHO LOGIC ---
-async function precheckZohoConnections(clientsArray, attempt = 1) {
-    sysLog(`Running Zoho API Pre-Check (Attempt ${attempt}/2)...`);
-    let apiUsers = [];
-    const controller = new AbortController();
-    const timeout = setTimeout(() => { controller.abort(); }, 150000); // 150s cold-boot timeout
-    try {
-        const res = await fetch('https://zoho-mail-reader.onrender.com/api/zoho/ui/users', { signal: controller.signal });
-        clearTimeout(timeout);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        apiUsers = data.users || [];
-        sysLog(`Fetched ${apiUsers.length} users from Zoho API.`);
-    } catch (err) {
-        clearTimeout(timeout);
-        if (attempt === 1) {
-            sysLog(`Zoho Pre-Check attempt 1 failed (${err.message}). Waiting 5s before retry...`);
-            await new Promise(r => setTimeout(r, 5000));
-            return precheckZohoConnections(clientsArray, 2);
-        }
-        sysLog(`ERROR during Zoho Pre-Check: ${err.message}. Defaulting all to unconnected.`);
-    }
-
-    // Process unique users only
-    const uniqueClients = [];
-    const seenEmails = new Set();
-
-    for (const client of clientsArray) {
-        if (!client || !client.email_id) continue;
-        if (seenEmails.has(client.email_id)) continue;
-        seenEmails.add(client.email_id);
-
-        try {
-            const apiUser = apiUsers.find(u => u.email && u.email.toLowerCase() === client.email_id.trim().toLowerCase());
-            client.zoho_connected = apiUser ? (apiUser.connected === true) : false;
-            uniqueClients.push(client);
-        } catch (e) {
-            sysLog(`Error matching client ${client.email_id}: ${e.message}`);
-        }
-    }
-
-    sysLog(`Zoho precheck finished processing ${uniqueClients.length} unique clients.`);
-    return uniqueClients;
-}
-
-async function fetchMessageDetails(email_id, accountId, msg) {
-    const folderId = msg.folderId;
-    const messageId = msg.messageId;
-
-    const messageUrl = `https://zoho-mail-reader.onrender.com/api/zoho/ui/message?email=${encodeURIComponent(email_id)}&accountId=${accountId}&folderId=${folderId}&messageId=${messageId}`;
-    const messageRes = await fetchZohoWithWaitAndRetry(messageUrl);
-    if (!messageRes.ok) throw new Error(`HTTP error fetching message! status: ${messageRes.status}`);
-
-    const messageData = await messageRes.json();
-    const rawTimeMs = parseInt(messageData.message.receivedTime || msg.receivedTime || '0', 10);
-    const readableDate = new Date(rawTimeMs).toLocaleString();
-
-    return {
-        from: messageData.message.from || msg.from,
-        to: messageData.message.to || msg.to,
-        subject: messageData.message.subject || msg.subject,
-        receivedTime: readableDate,
-        text: extractCleanText(messageData.message.htmlContent || messageData.message.content || '')
-    };
-}
-
-async function findMatchingZohoEmail(email_id, jobName, company, submissionTimeMs) {
-    const normJob = normalizeText(jobName);
-    const coreJob = (jobName || '').split(/[-–—(\[/:]/)[0].trim();
-    const normCoreJob = coreJob.length >= 4 ? normalizeText(coreJob) : '';
-
-    const normCleanComp = normalizeText(cleanCompanyName(company));
-    const normRawComp = normalizeText(company);
-
-    const inboxUrl = `https://zoho-mail-reader.onrender.com/api/zoho/ui/inbox?email=${encodeURIComponent(email_id)}&limit=10&start=1`;
-    const inboxRes = await fetchZohoWithWaitAndRetry(inboxUrl);
-    if (!inboxRes.ok) throw new Error(`HTTP error! status: ${inboxRes.status}`);
-
-    const inboxData = await inboxRes.json();
-    const accountId = inboxData.accountId;
-    const messages = inboxData.messages || [];
-
-    // Filter by sender and submission timestamp window (with 5 min buffer)
-    const bufferMs = 5 * 60 * 1000;
-    const diceMessages = messages.filter(msg => {
-        const fromLower = (msg.from || '').toLowerCase();
-        const isFromDice = fromLower.includes('applyonline@dice.com') || fromLower.includes('@dice.com');
-        const receivedMs = parseInt(msg.receivedTime || '0', 10);
-        return isFromDice && receivedMs >= (submissionTimeMs - bufferMs);
-    });
-
-    for (const msg of diceMessages) {
-        const normSubject = normalizeText(msg.subject);
-
-        // Tier 1: Check if Subject contains clean/raw Company AND Job Title (full or core)
-        const subjectHasComp = (!normCleanComp && !normRawComp)
-            || (normCleanComp && normSubject.includes(normCleanComp))
-            || (normRawComp && normSubject.includes(normRawComp));
-
-        const subjectHasJob = !normJob
-            || normSubject.includes(normJob)
-            || (normCoreJob && normSubject.includes(normCoreJob));
-
-        if (subjectHasComp && subjectHasJob) {
-            return await fetchMessageDetails(email_id, accountId, msg);
-        }
-
-        // Tier 2 Fallback: If Subject matches company OR contains "application", inspect Body
-        if (subjectHasComp || normSubject.includes('application')) {
-            const fullReceipt = await fetchMessageDetails(email_id, accountId, msg);
-            if (fullReceipt) {
-                const normBody = normalizeText(fullReceipt.text);
-                const bodyHasComp = (!normCleanComp && !normRawComp)
-                    || (normCleanComp && normBody.includes(normCleanComp))
-                    || (normRawComp && normBody.includes(normRawComp));
-
-                const bodyHasJob = !normJob
-                    || normBody.includes(normJob)
-                    || (normCoreJob && normBody.includes(normCoreJob));
-
-                if (bodyHasComp && (bodyHasJob || subjectHasJob)) {
-                    return fullReceipt;
-                }
-            }
-        }
-    }
-
-    return null;
-}
-
-function launchBackgroundZohoPolling(job, submissionTimeMs) {
-    const { email_id, applywizz_id, job_name, company, url } = job;
-
-    (async () => {
-        if (!isWithinOperatingHours() || !isRunActive) {
-            log(applywizz_id, `[Zoho-BG] Outside active operating window or cutoff reached. Skipping detached background polling.`);
-            return;
-        }
-
-        log(applywizz_id, `[Zoho-BG] Launched detached background polling for ${email_id}...`);
-        for (let i = 1; i <= 10; i++) {
-            if (!isWithinOperatingHours() || !isRunActive) {
-                log(applywizz_id, `[Zoho-BG] Operating cutoff reached during polling. Terminating polling loop.`);
-                return;
-            }
-            log(applywizz_id, `[Zoho-BG] Attempt ${i}/10 - Checking inbox...`);
-            try {
-                const receipt = await findMatchingZohoEmail(email_id, job_name, company, submissionTimeMs);
-                if (receipt) {
-                    log(applywizz_id, `[Zoho-BG] Found matching email on Attempt ${i}! Updating DB.`);
-                    await queryDB(`
-                        UPDATE dicev2_applied_jobs 
-                        SET email_proof = $1, reason = '' 
-                        WHERE applywizz_id = $2 AND url = $3
-                    `, [JSON.stringify(receipt), applywizz_id, url]);
-                    log(applywizz_id, `[Zoho-BG] Success! PostgreSQL updated with email proof.`);
-                    return;
-                }
-            } catch (err) {
-                log(applywizz_id, `[Zoho-BG] Error during polling Attempt ${i}: ${err.message}`);
-            }
-
-            if (i < 10) await new Promise(r => setTimeout(r, 60000));
-        }
-
-        log(applywizz_id, `[Zoho-BG] Timeout reached (10 min). Updating DB.`);
-        await queryDB(`
-            UPDATE dicev2_applied_jobs 
-            SET email_proof = $1, reason = 'zoho skipped' 
-            WHERE applywizz_id = $2 AND url = $3
-        `, [JSON.stringify({ status: "failed to fetch" }), applywizz_id, url]);
-    })().catch(err => {
-        log(applywizz_id, `[Zoho-BG] Fatal unhandled error in background task: ${err.message}`);
-    });
-}
-
-// --- BROWSER AUTOMATION ---
-async function runAutomation(job) {
-    const { url, applywizz_id, email_id, zoho_connected, job_name, company } = job;
-    await updateJobStatus(job, 'PROCESSING');
-    log(applywizz_id, `Starting Dice automation for: ${url}`);
-
-    let jobStatus = 'Failed';
-    let jobReason = 'Unknown error';
-    let emailProof = { status: "failed application" };
-    let screenshotUrl = null;
-
-    let contextOptions = {};
-    const newSessionPath = path.join(sessionsDir, `${applywizz_id}_session.json`);
-
-    try {
-        // Fetch session state from Postgres
-        const sessionData = await queryDB('SELECT session_state FROM dicev2_sessions WHERE email_id = $1', [email_id]);
-        if (sessionData.length > 0 && sessionData[0].session_state) {
-            log(applywizz_id, `Using existing PostgreSQL session state.`);
-            fs.writeFileSync(newSessionPath, JSON.stringify(sessionData[0].session_state));
-            contextOptions.storageState = newSessionPath;
-        }
-    } catch (dbErr) {
-        log(applywizz_id, `Failed to fetch session from DB: ${dbErr.message}`);
-    }
-
-    const context = await globalBrowser.newContext(contextOptions);
-    const page = await context.newPage();
-
-    try {
-        await page.goto(url, { waitUntil: 'domcontentloaded' });
-        await randomWait(applywizz_id, page, 3000, 6000);
-
-        log(applywizz_id, 'Waiting for Apply button...');
-        const applyButton = page.locator('[data-testid="apply-button"]');
-        try {
-            await applyButton.waitFor({ state: 'visible', timeout: 15000 });
-        } catch (e) {
-            throw new Error("no_apply_button");
-        }
-
-        if (!isWithinOperatingHours() || !isRunActive) {
-            throw new Error("Action aborted: Outside active operating window or cutoff reached.");
-        }
-
-        log(applywizz_id, 'Clicking Apply...');
-        await applyButton.click();
-        await randomWait(applywizz_id, page, 5000, 10000);
-
-        log(applywizz_id, 'Checking if login is required or wizard...');
-        const emailInput = page.locator('input[name="email"]').first()
-            .or(page.locator('input[type="email"]').first())
-            .or(page.locator('input[inputmode="email"]').first());
-
-        const nextButton = page.locator('button').filter({ hasText: /^Next$/i }).first();
-        const submitButton = page.locator('button').filter({ hasText: /^Submit$/i }).first();
-
-        const expectedElement = emailInput.or(nextButton).or(submitButton);
-        await expectedElement.waitFor({ state: 'visible', timeout: 30000 });
-
-        const isLoginPage = page.url().includes('/login') || await emailInput.isVisible().catch(() => false);
-
-        if (isLoginPage) {
-            log(applywizz_id, 'Login page confirmed via URL/DOM. Proceeding with login flow...');
-            const password = job.password || (clientCredentialsMap.get(applywizz_id)?.dice_password) || process.env.DICE_PASSWORD;
-            if (!password) throw new Error("DICE_PASSWORD is not set in .env and no custom password configured");
-
-            try {
-                await emailInput.fill(email_id);
-                const continueBtn = page.locator('[data-testid="sign-in-button"]')
-                    .or(page.locator('button:has-text("Continue with email")'))
-                    .or(page.locator('button[type="submit"]'))
-                    .first();
-                await continueBtn.click();
-                await randomWait(applywizz_id, page, 3000, 6000);
-
-                const passwordInput = page.locator('input[name="password"]').first();
-                await passwordInput.waitFor({ state: 'visible', timeout: 15000 });
-                await passwordInput.fill(password);
-
-                log(applywizz_id, 'Logging in...');
-                const submitPassBtn = page.locator('[data-testid="submit-password"]')
-                    .or(page.locator('button[type="submit"]'))
-                    .first();
-                await submitPassBtn.click();
-                await randomWait(applywizz_id, page, 5000, 10000);
-
-                const afterLoginElement = nextButton.or(submitButton);
-                await afterLoginElement.waitFor({ state: 'visible', timeout: 30000 });
-            } catch (err) {
-                // Failproof Check: Are we literally still trapped on the login screens?
-                const stuckOnEmail = await emailInput.isVisible().catch(() => false);
-                const stuckOnPassword = await page.locator('input[name="password"]').isVisible().catch(() => false);
-                const stillOnLoginUrl = page.url().includes('/login');
-
-                if (stuckOnEmail || stuckOnPassword || stillOnLoginUrl) {
-                    throw new Error("Login Failed: Invalid credentials or account blocked.");
-                } else {
-                    // Login succeeded, but we got intercepted by a random Dice popup or slow network.
-                    // We throw a standard error so it only fails THIS job, and doesn't drop the whole client.
-                    throw new Error("Login Timeout: Did not reach Next/Submit button after login.");
-                }
-            }
-
-            await context.storageState({ path: newSessionPath });
-            const savedState = JSON.parse(fs.readFileSync(newSessionPath, 'utf8'));
-
-            // Save to Postgres
-            await queryDB(`
-                INSERT INTO dicev2_sessions (email_id, session_state) 
-                VALUES ($1, $2) 
-                ON CONFLICT (email_id) DO UPDATE SET session_state = EXCLUDED.session_state
-            `, [email_id, JSON.stringify(savedState)]);
-
-            log(applywizz_id, `Session state saved to Azure PostgreSQL.`);
-        } else {
-            log(applywizz_id, 'Already logged in. Wizard page detected.');
-        }
-
-        // --- DYNAMIC WIZARD LOOP ---
-        let isSubmitted = false;
-        let stepCount = 0;
-        const maxSteps = 5;
-
-        log(applywizz_id, 'Starting dynamic wizard navigation...');
-        while (!isSubmitted && stepCount < maxSteps) {
-            stepCount++;
-            const nextOrSubmit = nextButton.or(submitButton);
-            await nextOrSubmit.waitFor({ state: 'visible', timeout: 15000 });
-
-            if (await submitButton.isVisible()) {
-                if (!isWithinOperatingHours() || !isRunActive) {
-                    throw new Error("Action aborted: Outside active operating window or cutoff reached.");
-                }
-                log(applywizz_id, `Submit button found (Step ${stepCount}). Clicking Submit...`);
-                await submitButton.click();
-                isSubmitted = true;
-                await randomWait(applywizz_id, page, 5000, 10000);
-            } else if (await nextButton.isVisible()) {
-                log(applywizz_id, `Next button found (Step ${stepCount}). Clicking Next...`);
-                await nextButton.click();
-                await randomWait(applywizz_id, page, 10000, 15000);
-            } else {
-                throw new Error("Wizard navigation failed: Neither Next nor Submit was found.");
-            }
-        }
-
-        if (!isSubmitted) {
-            throw new Error(`Stuck on wizard: Exceeded ${maxSteps} steps without finding Submit.`);
-        }
-
-        // Navigate back to the original job detail URL in the same page/context
-        log(applywizz_id, 'Navigating back to main job page to capture Applied status proof...');
-        try {
-            await page.goto(url, { waitUntil: 'domcontentloaded' });
-            await randomWait(applywizz_id, page, 5000, 7000); // ~6 seconds wait
-        } catch (navErr) {
-            log(applywizz_id, `Navigation to job URL encountered notice: ${navErr.message}`);
-        }
-
-        // Check for the "Applied" button
-        const appliedButton = page.locator('button[data-testid="apply-button"]').filter({ hasText: /Applied/i })
-            .or(page.locator('button').filter({ hasText: /Applied/i }))
-            .first();
-
-        try {
-            log(applywizz_id, 'Checking for "Applied" status button on job page...');
-            await appliedButton.waitFor({ state: 'visible', timeout: 12000 });
-            log(applywizz_id, 'Confirmed: "Applied" button is visible on job page.');
-        } catch (e) {
-            log(applywizz_id, 'Notice: "Applied" button wait timed out. Capturing fallback screenshot...');
-        }
-
-        log(applywizz_id, 'Taking clean full-page screenshot and sending to AWS S3...');
-        const screenshotBuffer = await page.screenshot();
-
-        // Push to AWS S3
-        if (s3 && process.env.AWS_BUCKET_NAME && process.env.AWS_S3_BASE_PATH) {
-            const safeCompany = company ? company.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownCompany';
-            const safeJobName = job_name ? job_name.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownJob';
-            const objectKey = `${process.env.AWS_S3_BASE_PATH}/${applywizz_id}/${applywizz_id}|${safeCompany}|${safeJobName}.png`;
-
-            await s3.send(new PutObjectCommand({
-                Bucket: process.env.AWS_BUCKET_NAME,
-                Key: objectKey,
-                Body: screenshotBuffer,
-                ContentType: 'image/png'
-            }));
-            screenshotUrl = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${encodeURI(objectKey)}`;
-            log(applywizz_id, `Screenshot securely uploaded to S3: ${screenshotUrl}`);
-        } else {
-            log(applywizz_id, `WARNING: S3 missing config. Skipping upload.`);
-        }
-
-        const submissionTimeMs = Date.now();
-        jobStatus = 'Completed';
-
-        if (zoho_connected) {
-            jobReason = 'awaiting zoho';
-            emailProof = { status: "pending receipt" };
-            launchBackgroundZohoPolling(job, submissionTimeMs);
-        } else {
-            jobReason = 'zoho skipped';
-            emailProof = { status: "not connected" };
-        }
-
-    } catch (error) {
-        log(applywizz_id, `ERROR: ${error.message}`);
-        jobStatus = 'Failed';
-        jobReason = error.message;
-        emailProof = { status: "failed application" };
-
-        if (error.message.includes('Login Failed')) {
-            job.fatalLoginError = true;
-        }
-    } finally {
-        if (page) await page.close().catch(() => { });
-        if (context) await context.close().catch(() => { });
-
-        // Write exactly to Azure DB specifications
-        try {
-            await queryDB(`
-                INSERT INTO dicev2_applied_jobs (applywizz_id, url, name, company, status, reason, email_proof, screenshot, run_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            `, [applywizz_id, url, job_name, company, jobStatus, jobReason, JSON.stringify(emailProof), screenshotUrl, currentRunId]);
-            log(applywizz_id, `Job Finished with status: ${jobStatus}. Saved to PostgreSQL.`);
-
-            if (jobStatus === 'Completed') {
-                clientSuccessCounts[applywizz_id] = (clientSuccessCounts[applywizz_id] || 0) + 1;
-                await queryDB(`
-                    INSERT INTO dicev2_client_counters (applywizz_id, completed_count) 
-                    VALUES ($1, 1) 
-                    ON CONFLICT (applywizz_id) DO UPDATE 
-                    SET completed_count = dicev2_client_counters.completed_count + 1
-                `, [applywizz_id]).catch(() => { });
-            }
-        } catch (dbSaveErr) {
-            log(applywizz_id, `CRITICAL DB ERROR saving job result: ${dbSaveErr.message}`);
-        }
-
-        const queueState = createJobQueueState({
-            live: jobQueue, backlog: masterBacklog,
-            successCounts: clientSuccessCounts, fatalLoginClients
-        });
-        const outcome = queueState.complete(job, {
-            reason: jobReason, fatalLoginError: !!job.fatalLoginError, isRunActive
-        });
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-
-        if (outcome.kind === 'capped') {
-            log(applywizz_id, `Client reached 10 completed jobs! Dropping remaining backlog.`);
-        } else if (outcome.kind === 'fatal') {
-            log(applywizz_id, `Fatal Login Error detected! Dropping all remaining jobs for this client to save resources.`);
-        } else if (outcome.kind === 'immediate') {
-            log(applywizz_id, `Next job pulled immediately as PENDING (skipped cooldown after no_apply_button).`);
-        } else if (outcome.kind === 'cooldown') {
-            log(applywizz_id, `Next job pulled. On 20-30 min COOLDOWN until ${outcome.nextJob.cooldown_until}`);
-        }
-
-        await syncLiveQueue();
-        await syncMasterBacklog();
-
-        activeUsers.delete(applywizz_id);
-        activeWorkers--;
-        printDashboard();
-        checkQueue();
-    }
-}
+const {
+    precheckZohoConnections,
+    launchBackgroundZohoPolling
+} = createZohoClient({
+    fetchImpl: fetch,
+    log,
+    sysLog,
+    zohoMailReader,
+    isWithinOperatingHours,
+    isRunActive: () => isRunActive,
+    queryDB
+});
 
 // --- QUEUE MANAGER ---
-
-async function ensureBrowserOpen(runId = pollLifecycle.currentRunId()) {
-    if (!runId || !pollLifecycle.isCurrent(runId) || !isWithinOperatingHours()) return false;
-    if (!globalBrowser) {
-        sysLog('Launching Chromium browser for active jobs...');
-        const opened = await launchBrowserForRun(runId);
-        if (!opened) return false;
-        isBrowserIdleClosed = false;
-        jobsProcessedSinceRestart = 0;
-    }
-    return pollLifecycle.isCurrent(runId) && isWithinOperatingHours() && !!globalBrowser;
-}
-
-async function performBrowserRestart() {
-    const runId = pollLifecycle.currentRunId();
-    if (!runId || !isRunActive || !isWithinOperatingHours()) return;
-    try {
-        if (globalBrowser) {
-            sysLog('Closing Chromium to clear Memory/RAM leak...');
-            await globalBrowser.close().catch(() => { });
-            globalBrowser = null;
-        }
-    } catch (e) {
-        sysLog(`Error closing browser: ${e.message}`);
-    }
-
-    sysLog('Relaunching fresh Chromium instance...');
-    if (!await ensureBrowserOpen(runId) || !pollLifecycle.isCurrent(runId) || !isRunActive || !isWithinOperatingHours()) return;
-
-    jobsProcessedSinceRestart = 0;
-    isBrowserRestarting = false;
-    isBrowserIdleClosed = false;
-
-    sysLog('Browser restarted successfully. Resuming queue...');
-    checkQueue();
-}
 
 async function checkQueue() {
     if (!isWithinOperatingHours()) {
@@ -1122,134 +536,54 @@ async function pollAndIngestNewJobs(clientId, runId, pollToken) {
 }
 
 // --- INITIALIZATION ---
-async function initializeDatabase() {
-    sysLog('Initializing PostgreSQL tables if not exist...');
-    await queryDB(`
-        CREATE TABLE IF NOT EXISTS dicev2_sessions (
-            email_id VARCHAR PRIMARY KEY,
-            session_state JSONB
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_live_queue (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            url VARCHAR,
-            status VARCHAR,
-            cooldown_until VARCHAR
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_master_backlog (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            email_id VARCHAR,
-            url VARCHAR
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_applied_jobs (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            url VARCHAR,
-            name VARCHAR,
-            company VARCHAR,
-            status VARCHAR,
-            reason VARCHAR,
-            time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            email_proof JSONB,
-            screenshot TEXT
-        );
-        ALTER TABLE dicev2_applied_jobs ADD COLUMN IF NOT EXISTS screenshot TEXT;
-        ALTER TABLE dicev2_applied_jobs ADD COLUMN IF NOT EXISTS run_id VARCHAR;
-        CREATE TABLE IF NOT EXISTS dicev2_runs (
-            id SERIAL PRIMARY KEY,
-            run_id VARCHAR UNIQUE NOT NULL,
-            name VARCHAR NOT NULL,
-            run_type VARCHAR DEFAULT 'scheduled',
-            status VARCHAR DEFAULT 'running',
-            started_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-            ended_at TIMESTAMP WITH TIME ZONE,
-            target_date DATE NOT NULL,
-            total_completed INT DEFAULT 0,
-            total_failed INT DEFAULT 0,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_dicev2_runs_started_at ON dicev2_runs (started_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_dicev2_applied_jobs_run_id ON dicev2_applied_jobs (run_id);
-        CREATE TABLE IF NOT EXISTS dicev2_logs (
-            id SERIAL PRIMARY KEY,
-            applywizz_id VARCHAR,
-            message TEXT,
-            time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ); 
-        CREATE TABLE IF NOT EXISTS dicev2_client_counters (
-            applywizz_id VARCHAR PRIMARY KEY,
-            completed_count INT DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS trigger_client (
-            applywizz_id VARCHAR PRIMARY KEY,
-            status VARCHAR,
-            triggered_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_blacklisted_clients (
-            applywizz_id VARCHAR PRIMARY KEY,
-            reason TEXT DEFAULT 'Manually excluded',
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS dicev2_client_credentials (
-            applywizz_id VARCHAR PRIMARY KEY,
-            selected_email VARCHAR NOT NULL,
-            email_type VARCHAR DEFAULT 'company',
-            dice_password VARCHAR,
-            zoho_connected BOOLEAN DEFAULT FALSE,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        ALTER TABLE clients_additional_info ADD COLUMN IF NOT EXISTS personal_email VARCHAR;
-    `);
-
-    try {
-        const blRows = await queryDB("SELECT applywizz_id FROM dicev2_blacklisted_clients");
-        blacklistedClients.clear();
-        for (const r of blRows) {
-            blacklistedClients.add(r.applywizz_id);
-        }
-        if (blacklistedClients.size > 0) {
-            sysLog(`Loaded ${blacklistedClients.size} blacklisted client(s) into memory: ${Array.from(blacklistedClients).join(', ')}`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load blacklisted clients on startup: ${e.message}`);
-    }
-
-    try {
-        const credRows = await queryDB("SELECT applywizz_id, selected_email, email_type, dice_password, zoho_connected FROM dicev2_client_credentials");
-        clientCredentialsMap.clear();
-        for (const r of credRows) {
-            clientCredentialsMap.set(r.applywizz_id, {
-                selected_email: r.selected_email,
-                email_type: r.email_type,
-                dice_password: r.dice_password,
-                zoho_connected: r.zoho_connected
-            });
-        }
-        if (clientCredentialsMap.size > 0) {
-            sysLog(`Loaded ${clientCredentialsMap.size} client credential override(s) into memory.`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load client credentials on startup: ${e.message}`);
-    }
-
-    try {
-        const purgedRows = await queryDB("SELECT applywizz_id FROM trigger_client WHERE status = 'purged'");
-        for (const r of purgedRows) {
-            purgedClientsToday.add(r.applywizz_id);
-        }
-        if (purgedClientsToday.size > 0) {
-            sysLog(`Loaded ${purgedClientsToday.size} previously purged client(s) into memory: ${Array.from(purgedClientsToday).join(', ')}`);
-        }
-    } catch (e) {
-        sysLog(`Warning: Failed to load purged clients on startup: ${e.message}`);
-    }
-}
-
 let clientSuccessCounts = {};
 const purgedClientsToday = new Set();
 const blacklistedClients = new Set();
 const clientCredentialsMap = new Map();
+
+const initializeDatabase = createSchemaInitializer({
+    queryDB,
+    sysLog,
+    blacklistedClients,
+    clientCredentialsMap,
+    purgedClientsToday
+});
+
+const { ensureBrowserOpen, performBrowserRestart, runAutomation } = createDiceRunner({
+    chromium,
+    queryDB,
+    s3,
+    PutObjectCommand,
+    log,
+    sysLog,
+    launchBackgroundZohoPolling,
+    getRunState: () => ({ isRunActive, currentRunId, globalBrowser }),
+    getCurrentRunId: () => pollLifecycle.currentRunId(),
+    setGlobalBrowser: browser => { globalBrowser = browser; },
+    isCurrentRun: runId => pollLifecycle.isCurrent(runId),
+    isWithinOperatingHours,
+    setIsBrowserIdleClosed: val => { isBrowserIdleClosed = val; },
+    setIsBrowserRestarting: val => { isBrowserRestarting = val; },
+    setJobsProcessedSinceRestart: val => { jobsProcessedSinceRestart = val; },
+    updateJobStatus,
+    getQueues: () => ({ jobQueue, masterBacklog }),
+    setQueues: ({ live, backlog }) => {
+        jobQueue = live;
+        masterBacklog = backlog;
+    },
+    clientCredentialsMap,
+    getClientSuccessCounts: () => clientSuccessCounts,
+    fatalLoginClients,
+    activeUsers,
+    decrementActiveWorkers: () => { activeWorkers--; },
+    syncLiveQueue,
+    syncMasterBacklog,
+    printDashboard,
+    checkQueue,
+    sessionsDir,
+    fs,
+    path
+});
 
 async function getTodayClientCompletedCount(applywizz_id) {
     try {
@@ -1450,723 +784,58 @@ async function startJobRun(isFresh = true) {
 }
 
 // --- EXPRESS DASHBOARD SERVER ---
-// Purge the entire Master Backlog and Job Queue from RAM instantly
-const purgeQueueAction = async () => {
-    try {
-        const deletedCount = masterBacklog.length + jobQueue.length;
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
-        queueState.clear();
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-        pollLifecycle.stop();
-        isRunActive = false;
-        sysLog(`Queue manually purged via Dashboard API. Cleared ${deletedCount} items from memory.`);
-        return { status: 200, body: { message: 'Queue Purged Successfully', cleared: deletedCount } };
-    } catch (err) {
-        return { status: 500, body: { error: err.message } };
-    }
-};
+const controlActions = createControlActions({
+    queryDB,
+    sysLog,
+    blacklistedClients,
+    purgedClientsToday,
+    clientCredentialsMap,
+    fatalLoginClients,
+    getClientSuccessCounts: () => clientSuccessCounts,
+    sessionsDir,
+    fs,
+    path,
+    defaultPassword: process.env.DICE_PASSWORD,
+    getJobQueue: () => jobQueue,
+    setJobQueue: val => { jobQueue = val; },
+    getMasterBacklog: () => masterBacklog,
+    setMasterBacklog: val => { masterBacklog = val; },
+    setIsRunActive: val => { isRunActive = val; },
+    setIsBrowserIdleClosed: val => { isBrowserIdleClosed = val; },
+    setConsecutiveEmptyPolls: val => { consecutiveEmptyPolls = val; },
+    getIsArchivingInProgress: () => isArchivingInProgress,
+    setIsArchivingInProgress: val => { isArchivingInProgress = val; },
+    getGlobalBrowser: () => globalBrowser,
+    getCooldownTimer: () => cooldownTimer,
+    syncLiveQueue,
+    syncMasterBacklog,
+    getOrCreateDailyRun,
+    precheckZohoConnections,
+    getTodayClientCompletedCount,
+    ensureBrowserOpen,
+    startCooldownEngine,
+    checkQueue,
+    startJobRun,
+    pollLifecycle
+});
 
-// Purge single client's backlog and live queue from RAM and DB
-const purgeClientAction = async body => {
-    try {
-        const { applywizz_id } = body || {};
-        if (!applywizz_id) {
-            return { status: 400, body: { error: 'applywizz_id is required' } };
-        }
-
-        // 1. Mark in memory immediately
-        purgedClientsToday.add(applywizz_id);
-
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
-        const { clearedBacklog: clearedRamBacklog, clearedQueue: clearedRamQueue } = queueState.purgeClient(applywizz_id);
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-
-        // 4. Purge from PostgreSQL Database tables
-        await queryDB('DELETE FROM dicev2_master_backlog WHERE applywizz_id = $1', [applywizz_id]);
-        await queryDB("DELETE FROM dicev2_live_queue WHERE applywizz_id = $1 AND status != 'PROCESSING'", [applywizz_id]);
-
-        // 5. Persist 'purged' marker into trigger_client
-        await queryDB(`
-            INSERT INTO trigger_client (applywizz_id, status) 
-            VALUES ($1, 'purged') 
-            ON CONFLICT (applywizz_id) DO UPDATE SET status = 'purged'
-        `, [applywizz_id]);
-
-        // 6. Synchronize DB tables with RAM state
-        await syncLiveQueue();
-        await syncMasterBacklog();
-
-        const totalCleared = clearedRamBacklog + clearedRamQueue;
-        sysLog(`Purged client [${applywizz_id}] from active run queues & marked as purged in trigger_client. Cleared ${clearedRamBacklog} backlog & ${clearedRamQueue} queued jobs.`);
-
-        return { status: 200, body: {
-            success: true,
-            applywizz_id,
-            cleared_backlog: clearedRamBacklog,
-            cleared_queue: clearedRamQueue,
-            total_cleared: totalCleared,
-            message: `Successfully purged ${totalCleared} jobs for ${applywizz_id}`
-        } };
-    } catch (err) {
-        sysLog(`ERROR purging client [${body?.applywizz_id}]: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-// --- BLACKLIST MANAGEMENT ENDPOINTS ---
-const listBlacklistedClientsAction = async () => {
-    try {
-        const rows = await queryDB(`
-            SELECT 
-                b.applywizz_id,
-                b.reason,
-                b.created_at,
-                COALESCE(c.company_email, '') as company_email
-            FROM dicev2_blacklisted_clients b
-            LEFT JOIN clients_additional_info c ON b.applywizz_id = c.applywizz_id
-            ORDER BY b.created_at DESC
-        `);
-        return { status: 200, body: rows };
-    } catch (err) {
-        sysLog(`ERROR fetching blacklisted clients: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-const blacklistClientAction = async body => {
-    try {
-        const { applywizz_id, reason = 'Manually excluded' } = body || {};
-        if (!applywizz_id) {
-            return { status: 400, body: { error: 'applywizz_id is required' } };
-        }
-
-        // 1. Insert into database
-        await queryDB(`
-            INSERT INTO dicev2_blacklisted_clients (applywizz_id, reason, created_at)
-            VALUES ($1, $2, NOW())
-            ON CONFLICT (applywizz_id) DO UPDATE SET reason = EXCLUDED.reason
-        `, [applywizz_id, reason]);
-
-        // 2. Add to in-memory blacklist
-        blacklistedClients.add(applywizz_id);
-
-        // 3. Clear from active RAM queues (pending or cooldown)
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog, blacklistedClients });
-        const { clearedBacklog: clearedRamBacklog, clearedQueue: clearedRamQueue } = queueState.blacklistClient(applywizz_id);
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-
-        // 4. Delete from active queue database tables
-        await queryDB('DELETE FROM dicev2_master_backlog WHERE applywizz_id = $1', [applywizz_id]);
-        await queryDB("DELETE FROM dicev2_live_queue WHERE applywizz_id = $1 AND status != 'PROCESSING'", [applywizz_id]);
-
-        await syncLiveQueue();
-        await syncMasterBacklog();
-
-        sysLog(`[BLACKLIST] Client [${applywizz_id}] has been BLACKLISTED. Removed ${clearedRamBacklog} backlog & ${clearedRamQueue} queued jobs.`);
-
-        return { status: 200, body: {
-            success: true,
-            applywizz_id,
-            cleared_backlog: clearedRamBacklog,
-            cleared_queue: clearedRamQueue,
-            message: `Client ${applywizz_id} blacklisted successfully. Evicted from pending queues.`
-        } };
-    } catch (err) {
-        sysLog(`ERROR blacklisting client [${body?.applywizz_id}]: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-const restoreClientAction = async applywizz_id => {
-    try {
-        if (!applywizz_id) {
-            return { status: 400, body: { error: 'applywizz_id is required' } };
-        }
-
-        // 1. Remove from database
-        await queryDB('DELETE FROM dicev2_blacklisted_clients WHERE applywizz_id = $1', [applywizz_id]);
-
-        // 2. Remove from in-memory blacklist
-        blacklistedClients.delete(applywizz_id);
-
-        sysLog(`[BLACKLIST] Client [${applywizz_id}] has been RESTORED from blacklist.`);
-
-        return { status: 200, body: {
-            success: true,
-            applywizz_id,
-            message: `Client ${applywizz_id} restored from blacklist successfully.`
-        } };
-    } catch (err) {
-        sysLog(`ERROR restoring client [${applywizz_id}]: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-// --- CLIENT CREDENTIALS OVERRIDES ---
-const saveClientCredentialsAction = async body => {
-    try {
-        const { applywizz_id, selected_email, email_type, dice_password } = body || {};
-        if (!applywizz_id || !selected_email) {
-            return { status: 400, body: { error: 'applywizz_id and selected_email are required.' } };
-        }
-
-        const cleanEmail = selected_email.trim();
-        const cleanType = (email_type || 'company').toLowerCase();
-        const cleanPassword = (dice_password && dice_password.trim() !== '') ? dice_password.trim() : null;
-
-        // 1. Zoho connectivity check for the chosen email
-        let isZohoConnected = false;
-        try {
-            const zohoResults = await precheckZohoConnections([{ email_id: cleanEmail, applywizz_id }]);
-            isZohoConnected = zohoResults[0]?.zoho_connected || false;
-        } catch (zErr) {
-            sysLog(`[CREDENTIALS] Zoho precheck notice for ${applywizz_id}: ${zErr.message}`);
-        }
-
-        // 2. Upsert into dicev2_client_credentials
-        await queryDB(`
-            INSERT INTO dicev2_client_credentials (applywizz_id, selected_email, email_type, dice_password, zoho_connected, updated_at)
-            VALUES ($1, $2, $3, $4, $5, NOW())
-            ON CONFLICT (applywizz_id) DO UPDATE SET
-                selected_email = EXCLUDED.selected_email,
-                email_type = EXCLUDED.email_type,
-                dice_password = EXCLUDED.dice_password,
-                zoho_connected = EXCLUDED.zoho_connected,
-                updated_at = NOW()
-        `, [applywizz_id, cleanEmail, cleanType, cleanPassword, isZohoConnected]);
-
-        // 3. Update in-memory Map
-        clientCredentialsMap.set(applywizz_id, {
-            selected_email: cleanEmail,
-            email_type: cleanType,
-            dice_password: cleanPassword,
-            zoho_connected: isZohoConnected
-        });
-
-        // 4. Invalidate cached browser sessions for this client (forces fresh login on next run)
-        try {
-            await queryDB('DELETE FROM dicev2_sessions WHERE email_id = $1', [cleanEmail]);
-            const oldSessionFile = path.join(sessionsDir, `${applywizz_id}_session.json`);
-            if (fs.existsSync(oldSessionFile)) {
-                fs.unlinkSync(oldSessionFile);
-            }
-        } catch (sErr) {
-            sysLog(`[CREDENTIALS] Session invalidation notice for ${applywizz_id}: ${sErr.message}`);
-        }
-
-        // 5. Update active RAM queues (jobQueue and masterBacklog)
-        const effectivePassword = cleanPassword || process.env.DICE_PASSWORD;
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
-        const updatedCount = queueState.updateClientCredentials(applywizz_id, {
-            email_id: cleanEmail, password: effectivePassword, zoho_connected: isZohoConnected
-        });
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-
-        if (updatedCount > 0) {
-            await syncLiveQueue();
-            await syncMasterBacklog();
-        }
-
-        // 6. Clear fatal login flag if client previously failed today
-        if (fatalLoginClients.has(applywizz_id)) {
-            fatalLoginClients.delete(applywizz_id);
-            sysLog(`[CREDENTIALS] Cleared fatal login flag for ${applywizz_id} after credential update.`);
-        }
-
-        sysLog(`[CREDENTIALS] Updated credentials for [${applywizz_id}]: ${cleanEmail} (${cleanType}), Custom Password: ${cleanPassword ? 'Yes' : 'No'}, Zoho: ${isZohoConnected}, Queued jobs updated: ${updatedCount}`);
-
-        return { status: 200, body: {
-            success: true,
-            client: {
-                applywizz_id,
-                active_email: cleanEmail,
-                email_type: cleanType,
-                has_custom_password: !!cleanPassword,
-                zoho_connected: isZohoConnected
-            }
-        } };
-    } catch (err) {
-        sysLog(`[CREDENTIALS ERROR] Failed to save credentials for [${body?.applywizz_id}]: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-const resetClientCredentialsAction = async applywizz_id => {
-    try {
-        if (!applywizz_id) {
-            return { status: 400, body: { error: 'applywizz_id is required' } };
-        }
-
-        // 1. Delete override from DB
-        await queryDB('DELETE FROM dicev2_client_credentials WHERE applywizz_id = $1', [applywizz_id]);
-
-        // 2. Remove from in-memory Map
-        clientCredentialsMap.delete(applywizz_id);
-
-        // 3. Look up original company_email from clients_additional_info
-        const clientRes = await queryDB('SELECT company_email FROM clients_additional_info WHERE applywizz_id = $1', [applywizz_id]);
-        const defaultEmail = clientRes[0]?.company_email || '';
-
-        // 4. Invalidate sessions
-        try {
-            await queryDB('DELETE FROM dicev2_sessions WHERE email_id = $1', [defaultEmail]);
-            const oldSessionFile = path.join(sessionsDir, `${applywizz_id}_session.json`);
-            if (fs.existsSync(oldSessionFile)) {
-                fs.unlinkSync(oldSessionFile);
-            }
-        } catch (_) { }
-
-        // 5. Precheck Zoho for default email
-        let isZohoConnected = false;
-        if (defaultEmail) {
-            try {
-                const zRes = await precheckZohoConnections([{ email_id: defaultEmail, applywizz_id }]);
-                isZohoConnected = zRes[0]?.zoho_connected || false;
-            } catch (_) { }
-        }
-
-        // 6. Reset RAM jobs back to default
-        const queueState = createJobQueueState({ live: jobQueue, backlog: masterBacklog });
-        queueState.updateClientCredentials(applywizz_id, {
-            email_id: defaultEmail, password: process.env.DICE_PASSWORD,
-            zoho_connected: isZohoConnected
-        });
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-        await syncLiveQueue();
-        await syncMasterBacklog();
-
-        sysLog(`[CREDENTIALS] Reset credentials for [${applywizz_id}] back to default company email.`);
-
-        return { status: 200, body: {
-            success: true,
-            client: {
-                applywizz_id,
-                active_email: defaultEmail,
-                email_type: 'company',
-                has_custom_password: false,
-                zoho_connected: isZohoConnected
-            }
-        } };
-    } catch (err) {
-        sysLog(`[CREDENTIALS ERROR] Failed to reset credentials for [${applywizz_id}]: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-// Run single client on-demand (loads unapplied scraped jobs into masterBacklog and triggers worker)
 const runClientAction = async body => {
-    try {
-        const { applywizz_id, extend_cap } = body || {};
-        if (!applywizz_id) {
-            return { status: 400, body: { error: 'applywizz_id is required' } };
-        }
-
-        if (blacklistedClients.has(applywizz_id)) {
-            return { status: 400, body: {
-                error: `Client ${applywizz_id} is currently blacklisted. Please restore the client before running.`
-            } };
-        }
-
-        const todayCount = await getTodayClientCompletedCount(applywizz_id);
-        clientSuccessCounts[applywizz_id] = Math.max(clientSuccessCounts[applywizz_id] || 0, todayCount);
-        if (todayCount >= 10 && !extend_cap) {
-            return { status: 400, body: {
-                error: `Client ${applywizz_id} has already reached 10 completed applications today.`,
-                requires_confirmation: true,
-                completed_count: todayCount
-            } };
-        }
-
-        // Un-purge in memory if previously purged
-        purgedClientsToday.delete(applywizz_id);
-
-        // Record in trigger_client
-        await queryDB('INSERT INTO trigger_client (applywizz_id, status) VALUES ($1, $2) ON CONFLICT (applywizz_id) DO UPDATE SET status = EXCLUDED.status', [applywizz_id, 'manual_run']);
-
-        // Ingest unapplied scraped jobs from dice_scraped_jobs (last 24 hours)
-        const jobs = await queryDB(`
-            SELECT d.url, d.applywizz_id, d.title as job_name, d.company,
-                   COALESCE(cred.selected_email, c.company_email) as email_id,
-                   cred.dice_password as custom_password
-            FROM dice_scraped_jobs d
-            JOIN clients_additional_info c ON d.applywizz_id = c.applywizz_id
-            LEFT JOIN dicev2_client_credentials cred ON d.applywizz_id = cred.applywizz_id
-            WHERE d.applywizz_id = $1
-              AND d.scraped_at > NOW() - INTERVAL '24 hours'
-              AND NOT EXISTS (
-                  SELECT 1 FROM dicev2_applied_jobs a 
-                  WHERE a.url = d.url AND a.applywizz_id = d.applywizz_id
-              );
-        `, [applywizz_id]);
-
-        if (jobs.length === 0) {
-            return { status: 200, body: {
-                success: true,
-                count: 0,
-                message: `No new unapplied scraped jobs found in the last 24 hours for ${applywizz_id}.`
-            } };
-        }
-
-        // Deduplicate against active queues per (applywizz_id, url)
-        const existingKeys = buildExistingJobKeys(jobQueue, masterBacklog);
-        const unqueuedJobs = filterUnqueuedJobs(jobs, existingKeys);
-        const remainingQuota = extend_cap ? unqueuedJobs.length : Math.max(1, 10 - todayCount);
-        const freshJobs = unqueuedJobs.slice(0, remainingQuota);
-
-        let prechecked = [];
-        if (freshJobs.length > 0) {
-            prechecked = await precheckZohoConnections([{ email_id: freshJobs[0].email_id, applywizz_id }]);
-        }
-
-        const queueState = createJobQueueState({
-            live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts
-        });
-        const markedQueuedJobs = extend_cap ? queueState.markCapOverrides(jobs, applywizz_id) : 0;
-
-        if (freshJobs.length === 0 && markedQueuedJobs === 0) {
-            return { status: 200, body: {
-                success: true,
-                count: 0,
-                message: `All ${jobs.length} jobs are already queued in the active backlog.`
-            } };
-        }
-
-        let acceptedNewJobs = 0;
-        if (freshJobs.length > 0) {
-            const zohoConn = prechecked[0]?.zoho_connected || false;
-            const intake = queueState.ingest(freshJobs, {
-                source: 'manual', clientId: applywizz_id, todayCount, extendCap: !!extend_cap,
-                precheckedClients: [{ applywizz_id, zoho_connected: zohoConn }],
-                credentials: clientCredentialsMap, defaultPassword: process.env.DICE_PASSWORD
-            });
-            acceptedNewJobs = intake.accepted;
-        }
-        ({ live: jobQueue, backlog: masterBacklog } = queueState.snapshot());
-
-        // Claim a manual run as soon as its queue is published, before persistence can yield to cron.
-        const manualRunId = pollLifecycle.claimManual(applywizz_id);
-        isRunActive = true;
-        await syncMasterBacklog();
-        if (!pollLifecycle.isCurrent(manualRunId)) {
-            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-        }
-        await syncLiveQueue();
-        if (!pollLifecycle.isCurrent(manualRunId)) {
-            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-        }
-        await getOrCreateDailyRun();
-        if (!pollLifecycle.isCurrent(manualRunId)) {
-            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-        }
-
-        // Wake up automation engine if idle
-        if (!pollLifecycle.continueIfCurrent(manualRunId, () => {
-            isRunActive = true;
-            isBrowserIdleClosed = false;
-            consecutiveEmptyPolls = 0;
-        })) {
-            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-        }
-
-        if (!globalBrowser) {
-            sysLog(`[MANUAL-RUN] Launching Chromium browser for client ${applywizz_id}...`);
-            if (!await ensureBrowserOpen(manualRunId)) {
-                return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-            }
-        }
-
-        if (!pollLifecycle.isCurrent(manualRunId)) {
-            return { status: 409, body: { error: 'Manual run was stopped before startup completed.' } };
-        }
-        if (!cooldownTimer) startCooldownEngine();
-        checkQueue();
-
-        return { status: 200, body: {
-            success: true,
-            applywizz_id,
-            count: acceptedNewJobs + markedQueuedJobs,
-            message: `Successfully loaded or enabled ${acceptedNewJobs + markedQueuedJobs} jobs for ${applywizz_id}!`
-        } };
-    } catch (err) {
-        sysLog(`ERROR in /api/run-client: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    }
+    return controlActions.runClient(body, {
+        createIntakeQueueState: () => createJobQueueState({ live: jobQueue, backlog: masterBacklog, successCounts: clientSuccessCounts })
+    });
 };
 
 const triggerRunAction = async body => {
-    try {
-        if (jobQueue.length > 0 || masterBacklog.length > 0) {
-            return { status: 400, body: { error: 'A job run is already currently active.' } };
-        }
-        const isFresh = body && body.mode === 'fresh';
-        sysLog(`Manual trigger activated via Dashboard. Mode: ${isFresh ? 'FRESH' : 'RESUME'}`);
-
-        // Fire and forget so we don't hold the HTTP request open for hours
-        startJobRun(isFresh).catch(err => sysLog(`MANUAL RUN ERROR: ${err.message}`));
-
-        return { status: 200, body: { message: 'Automation started successfully.' } };
-    } catch (e) {
-        return { status: 500, body: { error: e.message } };
-    }
+    return controlActions.triggerRun(body);
 };
 
-
-async function upsertTable(tableName, dataObj) {
-    if (!dataObj || Object.keys(dataObj).length === 0) return;
-    const keys = Object.keys(dataObj);
-    const values = Object.values(dataObj);
-
-    const cols = keys.map(k => `"${k}"`).join(', ');
-    const vals = keys.map((_, i) => '$' + (i + 1)).join(', ');
-
-    const updates = keys.filter(k => k !== 'id')
-        .map(k => `"${k}" = EXCLUDED."${k}"`)
-        .join(', ');
-
-    const query = `
-        INSERT INTO ${tableName} (${cols})
-        VALUES (${vals})
-        ON CONFLICT (id) DO UPDATE SET ${updates}
-    `;
-    await queryDB(query, values);
-}
-
-function parseArrayIfNeeded(key, val) {
-    if (typeof val === 'string') {
-        if (val.startsWith('[') && val.endsWith(']')) {
-            try { return JSON.parse(val); } catch (e) { }
-        }
-        // Explicitly wrap known array fields if they come as raw strings (e.g. "NA" instead of ["NA"])
-        const arrayFields = ['exclude_companies', 'job_role_preferences', 'location_preferences', 'add_ons_info'];
-        if (arrayFields.includes(key)) {
-            return [val];
-        }
+const controlsRouter = createControlsRouter({
+    actions: {
+        ...controlActions,
+        runClient: runClientAction,
+        triggerRun: triggerRunAction
     }
-    return val;
-}
-
-function mapClientKeys(client) {
-    const mapped = {};
-    for (const [k, v] of Object.entries(client)) {
-        let key = k;
-        if (k === 'created_at') key = 'crm_created_at';
-        else if (k === 'update_at') key = 'crm_updated_at';
-        else if (k === 'careerassociateid') key = 'career_associate_id';
-        else if (k === 'scraperid') key = 'scraper_id';
-        else if (k === 'careerassociatemanagerid') key = 'career_associate_manager_id';
-        else if (k === 'clientofficeid') key = 'client_office_id';
-        else if (k === 'onboardingdate') key = 'onboarding_date';
-
-        mapped[key] = parseArrayIfNeeded(k, v);
-    }
-
-    // Satisfy NOT NULL constraints in DB
-    mapped.raw_payload = JSON.stringify(client);
-    mapped.imported_at = new Date().toISOString();
-
-    return mapped;
-}
-
-function mapProfileKeys(profile) {
-    const mapped = {};
-    for (const [k, v] of Object.entries(profile)) {
-        let key = k;
-        if (k === 'created_at') key = 'crm_created_at';
-        else if (k === 'updated_at') key = 'crm_updated_at';
-
-        mapped[key] = parseArrayIfNeeded(k, v);
-    }
-
-    // Satisfy NOT NULL constraints in DB
-    mapped.raw_payload = JSON.stringify(profile);
-    if (!mapped['Time Zone']) mapped['Time Zone'] = 'UTC';
-
-    return mapped;
-}
-
-async function syncClientsTask() {
-    sysLog('Starting Client Sync Process...');
-    try {
-        const res1 = await fetch('https://applywizz-ca-management.vercel.app/api/active-clients');
-        const data1 = await res1.json();
-        const activeIds = data1.applywizz_ids || [];
-
-        if (activeIds.length === 0) {
-            sysLog('No active clients found in API.');
-            return;
-        }
-
-        const dbRes = await queryDB("SELECT applywizz_id FROM clients_additional_info WHERE applywizz_id IS NOT NULL");
-        let toDelete = dbRes.map(row => row.applywizz_id);
-
-        const batchSize = 5;
-        for (let i = 0; i < activeIds.length; i += batchSize) {
-            const batch = activeIds.slice(i, i + batchSize);
-            await Promise.all(batch.map(async (id) => {
-                try {
-                    const r = await fetch(`https://www.apply-wizz.me/api/get-client-details?applywizz_id=${id}`);
-                    const data2 = await r.json();
-
-                    if (data2.client) {
-                        const mappedClient = mapClientKeys(data2.client);
-                        await upsertTable('clients_additional_info', mappedClient);
-                    }
-                    if (data2.additional_information) {
-                        const mappedProfile = mapProfileKeys(data2.additional_information);
-                        await upsertTable('client_profiles', mappedProfile);
-                    }
-
-                    toDelete = toDelete.filter(existing => existing !== id);
-                } catch (err) {
-                    sysLog(`Failed to sync client ${id}: ${err.message}`);
-                }
-            }));
-            await new Promise(resolve => setTimeout(resolve, 500));
-        }
-
-        if (toDelete.length > 0) {
-            sysLog(`Removing ${toDelete.length} inactive clients from DB.`);
-            const placeholders = toDelete.map((_, i) => `$${i + 1}`).join(',');
-
-            // Delete safely catching errors in case of FK constraints
-            await queryDB(`DELETE FROM clients_additional_info WHERE applywizz_id IN (${placeholders})`, toDelete).catch(e => sysLog("Delete CAI Error: " + e.message));
-            await queryDB(`DELETE FROM client_profiles WHERE applywizz_id IN (${placeholders})`, toDelete).catch(e => sysLog("Delete CP Error: " + e.message));
-        }
-
-        sysLog('Client Sync Process Complete!');
-    } catch (e) {
-        sysLog(`SYNC ERROR: ${e.message}`);
-    }
-}
-
-const syncClientsAction = async () => {
-    sysLog('Client Sync activated via Dashboard.');
-    syncClientsTask().catch(err => sysLog(`SYNC RUN ERROR: ${err.message}`));
-    return { status: 200, body: { message: 'Sync started successfully.' } };
-};
-
-// --- SCRAPED JOBS ARCHIVER ---
-const archiveSummaryAction = async () => {
-    try {
-        const olderCountRes = await queryDB(`
-            SELECT COUNT(*) as count 
-            FROM dice_scraped_jobs 
-            WHERE scraped_at < NOW() - INTERVAL '24 hours'
-        `);
-        const totalScrapedRes = await queryDB(`SELECT COUNT(*) as count FROM dice_scraped_jobs`);
-        const totalArchivedRes = await queryDB(`SELECT COUNT(*) as count FROM dice_archived_jobs`);
-
-        return { status: 200, body: {
-            countOlderThan24h: parseInt(olderCountRes[0]?.count || 0, 10),
-            totalScraped: parseInt(totalScrapedRes[0]?.count || 0, 10),
-            totalArchived: parseInt(totalArchivedRes[0]?.count || 0, 10),
-            isArchiving: isArchivingInProgress
-        } };
-    } catch (err) {
-        return { status: 500, body: { error: err.message } };
-    }
-};
-
-const archiveScrapedJobsAction = async () => {
-    if (isArchivingInProgress) {
-        return { status: 409, body: { error: 'Job archiving is already in progress.' } };
-    }
-
-    isArchivingInProgress = true;
-    const startTime = Date.now();
-    const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
-
-    sysLog(`[ARCHIVE] Archive process initiated for scraped jobs older than ${cutoffDate.toISOString()}...`);
-
-    try {
-        let totalMoved = 0;
-        let batchIndex = 0;
-        const batchSize = 5000;
-
-        // Collect URLs currently queued in RAM to ensure in-flight jobs are never touched
-        const activeUrls = [
-            ...jobQueue.map(j => j.url),
-            ...masterBacklog.map(j => j.url)
-        ].filter(Boolean);
-
-        while (true) {
-            batchIndex++;
-            let querySql = `
-                WITH to_archive AS (
-                    SELECT id
-                    FROM dice_scraped_jobs
-                    WHERE scraped_at < $1
-            `;
-            const params = [cutoffDate];
-
-            if (activeUrls.length > 0) {
-                querySql += ` AND url != ALL($2) `;
-                params.push(activeUrls);
-            }
-
-            querySql += `
-                    LIMIT ${batchSize}
-                ),
-                inserted AS (
-                    INSERT INTO dice_archived_jobs (
-                        id, url, title, company, applywizz_id, company_email, scraped_at, preflight_status, archived_at
-                    )
-                    SELECT s.id, s.url, s.title, s.company, s.applywizz_id, s.company_email, s.scraped_at, s.preflight_status, NOW()
-                    FROM dice_scraped_jobs s
-                    JOIN to_archive a ON s.id = a.id
-                    ON CONFLICT (id) DO UPDATE SET
-                        archived_at = EXCLUDED.archived_at
-                    RETURNING id
-                )
-                DELETE FROM dice_scraped_jobs
-                WHERE id IN (SELECT id FROM inserted)
-                RETURNING id;
-            `;
-
-            const movedRows = await queryDB(querySql, params);
-            const countInBatch = movedRows.length;
-            totalMoved += countInBatch;
-
-            if (countInBatch > 0) {
-                sysLog(`[ARCHIVE] Batch #${batchIndex}: Transferred and deleted ${countInBatch} jobs (Cumulative: ${totalMoved}).`);
-            }
-
-            if (countInBatch < batchSize) {
-                break;
-            }
-        }
-
-        const durationSeconds = ((Date.now() - startTime) / 1000).toFixed(1);
-        sysLog(`[ARCHIVE] Completed! Successfully archived ${totalMoved} jobs in ${durationSeconds}s.`);
-
-        return { status: 200, body: {
-            success: true,
-            archived_count: totalMoved,
-            duration_seconds: durationSeconds,
-            message: `Successfully moved ${totalMoved} jobs from dice_scraped_jobs to dice_archived_jobs.`
-        } };
-    } catch (err) {
-        sysLog(`[ARCHIVE] Error during archive process: ${err.message}`);
-        return { status: 500, body: { error: err.message } };
-    } finally {
-        isArchivingInProgress = false;
-    }
-};
-
-const controlsRouter = createControlsRouter({ actions: {
-    purgeQueue: purgeQueueAction,
-    purgeClient: purgeClientAction,
-    listBlacklistedClients: listBlacklistedClientsAction,
-    blacklistClient: blacklistClientAction,
-    restoreClient: restoreClientAction,
-    saveClientCredentials: saveClientCredentialsAction,
-    resetClientCredentials: resetClientCredentialsAction,
-    runClient: runClientAction,
-    triggerRun: triggerRunAction,
-    syncClients: syncClientsAction,
-    archiveSummary: archiveSummaryAction,
-    archiveScrapedJobs: archiveScrapedJobsAction
-} });
+});
 
 const app = createApp({
     loginHandler: createLoginHandler(),

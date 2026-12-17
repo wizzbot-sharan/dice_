@@ -98,6 +98,60 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
         }
     });
 
+    router.get('/api/failures/export', async (req, res) => {
+        try {
+            const { run_id, from, to, tz = 'IST', applywizz_id, format = 'json' } = req.query;
+            const conditions = ["status = 'Failed'", "COALESCE(reason, '') != 'no_apply_button'"];
+            const params = [];
+
+            if (run_id) {
+                params.push(run_id);
+                conditions.push(`run_id = $${params.length}`);
+            } else if (from && to) {
+                const filter = getTimeFilter(from, to, tz, params.length + 1);
+                conditions.push(filter.clause);
+                params.push(...filter.params);
+            }
+
+            if (applywizz_id) {
+                params.push(applywizz_id);
+                conditions.push(`applywizz_id = $${params.length}`);
+            }
+
+            const rows = await queryDB(`
+            SELECT id, time, run_id, applywizz_id, name, company, url, reason, screenshot
+            FROM dicev2_applied_jobs
+            WHERE ${conditions.join(' AND ')}
+            ORDER BY time DESC
+            LIMIT 2000
+        `, params);
+
+            const enriched = rows.map(row => ({
+                ...row,
+                screenshot_api_url: row.screenshot ? `/api/screenshot/${row.id}` : null
+            }));
+
+            if (String(format).toLowerCase() === 'csv') {
+                const headers = ['id', 'time', 'run_id', 'applywizz_id', 'name', 'company', 'url', 'reason', 'screenshot', 'screenshot_api_url'];
+                const escapeCsv = val => {
+                    const str = val == null ? '' : String(val);
+                    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+                };
+                const lines = [
+                    headers.join(','),
+                    ...enriched.map(row => headers.map(h => escapeCsv(row[h])).join(','))
+                ];
+                res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+                res.setHeader('Content-Disposition', 'attachment; filename="failures-export.csv"');
+                return res.send(lines.join('\n'));
+            }
+
+            return res.json(enriched);
+        } catch (e) {
+            return res.status(500).json({ error: e.message });
+        }
+    });
+
     return router;
 }
 

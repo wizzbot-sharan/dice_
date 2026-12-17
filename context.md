@@ -1,24 +1,21 @@
 # Project Context
 
-Updated 2026-12-05. Read `AGENTS.md` for contribution rules and `README.md` for current operation and API details.
+Updated 2026-12-18. Read `AGENTS.md` for contribution rules, `README.md` for API and setup details, and `docs/ARCHITECTURE.md` for module boundaries and runtime flow.
 
 ## Repository at a glance
 
-This Node.js/CommonJS Dice automation service runs through the root `Dockerfile` and starts at `worker.js`. That file owns service startup, database initialization and queries, the shared queue runtime, Playwright automation, schedule wiring, and `app.listen()`. Focused helpers live in `src/automation/`; Express setup and route groups live in `src/http/`; Microsoft Graph mail is in `src/integrations/graphMail.js`. The React dashboard is in `dashboard/src/`, including API helpers and feature components. Vite builds to `dashboard/dist/`; Docker copies it into root `public/`. `dashboard/public/` contains source assets.
+This Node.js/CommonJS Dice automation service runs through the root `Dockerfile` and starts at `worker.js`. `worker.js` wires runtime dependencies, owns mutable queue/run state, starts `app.listen()`, and registers `node-cron` schedules. Extracted modules live under `src/`:
+- `src/db/`: PostgreSQL pool (`pool.js`) and schema initialization (`schema.js`).
+- `src/automation/`: Queue state (`jobQueue.js`, `queueHelpers.js`), Playwright Dice runner (`diceRunner.js`), fresh-job queries (`jobSource.js`), polling (`pollScope.js`, `pollLifecycle.js`), and schedule/cutoff (`schedule.js`, `hardCutoff.js`).
+- `src/http/`: Express app factory (`app.js`), login handler (`dashboardAuth.js`), control actions (`controlActions.js`), time filter (`timeFilter.js`), and route modules (`routes/`).
+- `src/integrations/`: Zoho mail precheck/receipts (`zohoMail.js`, `zohoMailReader.js`), Microsoft Graph mail (`graphMail.js`), and failure diagnostics (`failureDiagnostics.js`).
 
-Backend tests use `node:test` in `tests/`; run them with `node --test tests/*.test.js`. Root `npm test` is a failing placeholder. Dashboard commands are `cd dashboard && npm run lint`, `npm run build`, and `npm run dev`.
+The React dashboard is in `dashboard/src/`. Vite builds to `dashboard/dist/`; Docker copies it into root `public/` (which is also synced locally so `tests/servedDashboard.test.js` passes).
+
+Backend tests run with `npm test` (`node --test tests/*.test.js`). Dashboard commands are `cd dashboard && npm run lint`, `npm run build`, and `npm run dev`.
 
 ## Current operational behavior
 
-Normal automation is gated to 5:00 PM–2:00 AM IST on scheduled days. `CRON_SCHEDULE` supplies the node-cron trigger using the runtime timezone, without an IST override, so the trigger time is not guaranteed to be 5:00 PM IST. A run spanning midnight stays within the same operational cycle. Scheduled and manual application completions share a per-client limit of 10 for that run; **Extend Cap & Run** is the explicit manual override. A manual client run queues only that client's unapplied scraped jobs. Its recurring 30-minute fresh-job poll is scoped to that client until scheduled work starts or merges, which switches later polls to global scope. Manual requests do not narrow an already global poll.
-
-The dashboard retains run controls, client runs, queue and client purging, blacklist/restore, credential edits, client sync, scraped-job archiving, analytics, logs, errors, application history, and screenshot views. Microsoft Graph mail, initial Zoho prechecks, detached receipt polling, S3 screenshots, and the public applications API remain in the service.
-
-## Source map and data
-
-- `src/automation/jobQueue.js` and `queueHelpers.js` implement queue transitions and deduplication; `jobSource.js`, `pollScope.js`, `pollLifecycle.js`, and `schedule.js` handle fresh-job queries and run/poll timing.
-- `src/http/app.js` mounts the app; route modules under `src/http/routes/` serve applications, analytics, monitoring, and retained controls. `src/http/dashboardAuth.js` contains the login handler.
-- `worker.js` remains the sole runtime owner of mutable queue state and the only application listener.
-- Queue and history tables include `dicev2_live_queue`, `dicev2_master_backlog`, `dicev2_applied_jobs`, and `dicev2_client_counters`. Other retained tables include `dice_scraped_jobs`, `dice_archived_jobs`, `dicev2_blacklisted_clients`, `dicev2_client_credentials`, and `trigger_client`.
+Normal automation is gated to 5:00 PM–2:00 AM IST on scheduled days. `CRON_SCHEDULE` supplies the node-cron trigger using the runtime timezone, without an IST override. A run spanning midnight stays within the same operational cycle. Scheduled and manual application completions share a per-client limit of 10 for that run; **Extend Cap & Run** is the explicit manual override. A manual client run queues only that client's unapplied scraped jobs. Its recurring 30-minute fresh-job poll is scoped to that client until scheduled work starts or merges, which switches later polls to global scope.
 
 Do not change shipped schema SQL, `.env` or secrets, or add dependencies without approval. Railway settings and live database/browser behavior are not verifiable from this repository alone.

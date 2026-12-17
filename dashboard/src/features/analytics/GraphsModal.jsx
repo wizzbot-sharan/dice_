@@ -100,12 +100,6 @@ export default function GraphsModal({ isOpen, onClose, inline = false, selectedT
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [inline, isOpen, onClose]);
 
-  useEffect(() => {
-    setFromDate(monthStartStr);
-    setToDate(todayStr);
-    setHourlyDate(todayStr);
-  }, [selectedTz, monthStartStr, todayStr]);
-
   // Fetch daily histogram
   useEffect(() => {
     if (!isActive) return;
