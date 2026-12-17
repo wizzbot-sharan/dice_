@@ -8,7 +8,7 @@
  */
 const path = require('node:path');
 const { createApp } = require('../../../../src/http/app');
-const { createLoginHandler } = require('../../../../src/http/dashboardAuth');
+const { createLoginHandler, createAuthMiddleware } = require('../../../../src/http/dashboardAuth');
 const { createApplicationsRouter } = require('../../../../src/http/routes/applications');
 const { createAnalyticsRouter } = require('../../../../src/http/routes/analytics');
 const { createMonitoringRouter } = require('../../../../src/http/routes/monitoring');
@@ -367,6 +367,7 @@ function createSeedStore() {
 const { queryDB, actions } = createSeedStore();
 const app = createApp({
     loginHandler: createLoginHandler({ DASHBOARD_USERNAME, DASHBOARD_PASSWORD }),
+    requireAuth: createAuthMiddleware(),
     applicationsRouter: createApplicationsRouter({ queryDB }),
     analyticsRouter: createAnalyticsRouter({ queryDB }),
     monitoringRouter: createMonitoringRouter({

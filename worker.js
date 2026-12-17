@@ -10,7 +10,7 @@ const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, 
 const zohoMailReader = require('./src/integrations/zohoMailReader');
 const { createZohoClient } = require('./src/integrations/zohoMail');
 const { createDiceRunner } = require('./src/automation/diceRunner');
-const { createLoginHandler } = require('./src/http/dashboardAuth');
+const { createLoginHandler, createAuthMiddleware } = require('./src/http/dashboardAuth');
 const { createJobQueueState } = require('./src/automation/jobQueue');
 const { createApplicationsRouter } = require('./src/http/routes/applications');
 const { createAnalyticsRouter } = require('./src/http/routes/analytics');
@@ -837,8 +837,15 @@ const controlsRouter = createControlsRouter({
     }
 });
 
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean);
+
 const app = createApp({
     loginHandler: createLoginHandler(),
+    requireAuth: createAuthMiddleware(),
+    allowedOrigins,
     applicationsRouter: createApplicationsRouter({ queryDB }),
     analyticsRouter: createAnalyticsRouter({ queryDB }),
     monitoringRouter: createMonitoringRouter({

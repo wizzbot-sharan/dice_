@@ -62,7 +62,7 @@ const EMPTY_STATS = {
 function App() {
   // Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem('applywizz_auth') === 'true';
+    return Boolean(localStorage.getItem('applywizz_token'));
   });
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
@@ -391,7 +391,8 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: loginUser, password: loginPass })
       });
-      if (data.success) {
+      if (data.success && data.token) {
+        localStorage.setItem('applywizz_token', data.token);
         localStorage.setItem('applywizz_auth', 'true');
         setIsAuthenticated(true);
       } else {
@@ -403,10 +404,17 @@ function App() {
     setIsLoggingIn(false);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('applywizz_token');
     localStorage.removeItem('applywizz_auth');
     setIsAuthenticated(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => handleLogout();
+    window.addEventListener('applywizz:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('applywizz:unauthorized', onUnauthorized);
+  }, [handleLogout]);
 
   // --- DATA FETCHING ---
   const formatInTz = (isoDate, tzKey = selectedTz, formatType = 'datetime') => {
