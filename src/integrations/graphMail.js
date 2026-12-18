@@ -184,8 +184,8 @@ const STOP_REPORT_BREAKDOWN_SQL = `
         SELECT
             applywizz_id,
             COUNT(*) FILTER (WHERE status = 'Completed')::int as completed_count,
-            COUNT(*) FILTER (WHERE status != 'Completed')::int as failed_count,
-            STRING_AGG(DISTINCT NULLIF(reason, ''), ', ') FILTER (WHERE status != 'Completed') as failure_reasons
+            COUNT(*) FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%')::int as failed_count,
+            STRING_AGG(DISTINCT NULLIF(reason, ''), ', ') FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%') as failure_reasons
         FROM dicev2_applied_jobs
         WHERE run_id = $1
         GROUP BY applywizz_id

@@ -168,3 +168,10 @@ test('STOP_REPORT_BREAKDOWN_SQL aggregates dicev2_applied_jobs before joining cl
     assert.match(STOP_REPORT_BREAKDOWN_SQL, /WITH\s+agg\s+AS\s*\(/i);
     assert.match(STOP_REPORT_BREAKDOWN_SQL, /GROUP\s+BY\s+applywizz_id[\s\S]*LEFT\s+JOIN/i);
 });
+
+test('STOP_REPORT_BREAKDOWN_SQL excludes preflight no_apply_button failures from failed_count and failure_reasons', () => {
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /FILTER\s*\([^\n]*no_apply_button[^\n]*\)::int\s+as\s+failed_count/i);
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /FILTER\s*\([^\n]*no apply button[^\n]*\)::int\s+as\s+failed_count/i);
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /STRING_AGG\([^\n]*FILTER\s*\([^\n]*no_apply_button[^\n]*\)\s+as\s+failure_reasons/i);
+    assert.match(STOP_REPORT_BREAKDOWN_SQL, /COALESCE\(reason,\s*''\)\s*NOT\s+ILIKE/i);
+});
