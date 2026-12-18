@@ -16,48 +16,46 @@ test('parseReceivers trims whitespace and drops empty entries', () => {
     assert.deepEqual(parseReceivers(undefined), []);
 });
 
-test('formatStartMail returns exact subject and body', () => {
-    const mail = formatStartMail(136);
-    assert.equal(mail.subject, 'Dice automation Start');
-    assert.equal(mail.content, '5pm dice automation has started for 136 clients');
-    assert.equal(mail.contentType, 'Text');
+test('formatStartMail returns compact subject and HTML summary without queued jobs', () => {
+    const mail = formatStartMail({
+        activeClientsCount: 136,
+        runId: 'RUN-2026-12-01',
+        startedAt: new Date('2026-12-01T11:30:00.000Z')
+    });
+    assert.equal(mail.subject, '[Dice] Run Started');
+    assert.equal(mail.contentType, 'HTML');
+    assert.ok(mail.content.includes('RUN-2026-12-01'));
+    assert.ok(mail.content.includes('136'));
+    assert.ok(mail.content.includes('IST'));
+    assert.ok(!/queued/i.test(mail.content));
 
-    assert.equal(formatStartMail(0).content, '5pm dice automation has started for 0 clients');
+    const numericCompat = formatStartMail(0);
+    assert.equal(numericCompat.subject, '[Dice] Run Started');
+    assert.ok(numericCompat.content.includes('0'));
 });
 
-test('formatStopReportMail includes metrics, escapes HTML, and handles empty breakdown', () => {
+test('formatStopReportMail returns compact subject and concise summary bullets without client table', () => {
     const mail = formatStopReportMail({
-        runId: 'RUN-2026-12-01',
+        runId: 'RUN-2026-12-01 <test>',
+        stopReason: 'Daily 2:00 AM IST Hard Stop.',
         clientsWithApplied: 78,
         totalApplications: 541,
-        totalFailed: 327,
-        clientBreakdown: [
-            {
-                applywizz_id: 'AWL-1',
-                full_name: 'Alice <Test> & Co',
-                completed_count: 10,
-                failed_count: 1,
-                failure_reasons: 'no_apply_button'
-            }
-        ]
+        preflightSkipped: 12,
+        totalFailed: 3,
+        endedAt: new Date('2026-12-01T20:30:00.000Z')
     });
-    assert.equal(mail.subject, 'dice automation ended');
+    assert.equal(mail.subject, '[Dice] Run Ended');
     assert.equal(mail.contentType, 'HTML');
-    assert.ok(mail.content.includes('2am dice automation stop - report'));
+    assert.ok(mail.content.includes('<ul>') || mail.content.includes('<ul '));
+    assert.ok(!mail.content.includes('<table'));
+    assert.ok(mail.content.includes('RUN-2026-12-01 &lt;test&gt;'));
+    assert.ok(!mail.content.includes('<test>'));
+    assert.ok(mail.content.includes('Daily 2:00 AM IST Hard Stop.'));
     assert.ok(mail.content.includes('78'));
     assert.ok(mail.content.includes('541'));
-    assert.ok(mail.content.includes('AWL-1'));
-    assert.ok(mail.content.includes('Alice &lt;Test&gt; &amp; Co'));
-    assert.ok(!mail.content.includes('<Test>'));
-
-    const emptyMail = formatStopReportMail({
-        runId: 'RUN-2026-12-01',
-        clientsWithApplied: 0,
-        totalApplications: 0,
-        totalFailed: 0,
-        clientBreakdown: []
-    });
-    assert.ok(emptyMail.content.includes('No client applications recorded'));
+    assert.ok(mail.content.includes('12'));
+    assert.ok(mail.content.includes('3'));
+    assert.ok(mail.content.includes('IST'));
 });
 
 test('sendGraphMail skips gracefully when config is missing', async () => {

@@ -141,7 +141,7 @@ async function initializeDailyRun(targetDate, runId) {
         try {
             const activeRes = await queryDB("SELECT COUNT(DISTINCT applywizz_id) as count FROM clients_additional_info WHERE applywizz_id IS NOT NULL AND applywizz_id NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)");
             const activeCount = parseInt(activeRes[0]?.count || 0, 10);
-            const startMail = formatStartMail(activeCount);
+            const startMail = formatStartMail({ activeClientsCount: activeCount, runId });
             const mailRes = await sendGraphMail(startMail);
             if (mailRes.sent) {
                 sysLog(`[MAIL] Start notification sent (${activeCount} active clients).`);
@@ -411,7 +411,8 @@ async function terminateJobRun(reason) {
             const stats = await queryDB(`
                 SELECT 
                     COUNT(*) FILTER (WHERE status = 'Completed') as completed,
-                    COUNT(*) FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%') as failed
+                    COUNT(*) FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%') as failed,
+                    COUNT(*) FILTER (WHERE status != 'Completed' AND (COALESCE(reason, '') ILIKE '%no_apply_button%' OR COALESCE(reason, '') ILIKE '%no apply button%')) as preflight
                 FROM dicev2_applied_jobs WHERE run_id = $1
             `, [runIdToFinalize]);
             await queryDB(`
@@ -428,13 +429,15 @@ async function terminateJobRun(reason) {
                 const clientBreakdown = await queryDB(STOP_REPORT_BREAKDOWN_SQL, [runIdToFinalize]);
                 const clientsWithApplied = clientBreakdown.filter(r => r.completed_count >= 1).length;
                 const totalApplications = parseInt(stats[0]?.completed || 0, 10);
+                const preflightSkipped = parseInt(stats[0]?.preflight || 0, 10);
                 const totalFailed = parseInt(stats[0]?.failed || 0, 10);
                 const stopMail = formatStopReportMail({
                     runId: runIdToFinalize,
+                    stopReason: reason,
                     clientsWithApplied,
                     totalApplications,
-                    totalFailed,
-                    clientBreakdown
+                    preflightSkipped,
+                    totalFailed
                 });
                 const mailRes = await sendGraphMail(stopMail);
                 if (mailRes.sent) {
