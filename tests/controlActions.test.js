@@ -327,3 +327,43 @@ test('runClientAction returns 503 when daily cap query fails', async () => {
     assert.match(res.body.error, /Unable to verify daily completion cap/);
     assert.ok(logs.some(msg => msg.includes('[CAP-QUERY ERROR]') && msg.includes('DB connection lost')));
 });
+
+test('syncClientsAction fails closed when CRM API URLs are missing and uses configured URLs when set', async () => {
+    const originalActive = process.env.ACTIVE_CLIENTS_API_URL;
+    const originalDetails = process.env.CLIENT_DETAILS_API_URL;
+    delete process.env.ACTIVE_CLIENTS_API_URL;
+    delete process.env.CLIENT_DETAILS_API_URL;
+
+    try {
+        const { deps } = createBaseDeps();
+        const unconfigured = createControlActions(deps);
+        const denied = await unconfigured.syncClientsAction();
+        assert.equal(denied.status, 500);
+        assert.match(denied.body.error, /ACTIVE_CLIENTS_API_URL/);
+
+        const fetchedUrls = [];
+        const configured = createControlActions({
+            ...deps,
+            activeClientsApiUrl: 'https://crm.example.test/active-clients',
+            clientDetailsApiUrl: 'https://crm.example.test/client-details',
+            fetchImpl: async url => {
+                fetchedUrls.push(url);
+                if (url.includes('active-clients')) {
+                    return { json: async () => ({ applywizz_ids: ['AWL_1'] }) };
+                }
+                return { json: async () => ({}) };
+            },
+            queryDB: async () => []
+        });
+        const ok = await configured.syncClientsAction();
+        assert.equal(ok.status, 200);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        assert.equal(fetchedUrls[0], 'https://crm.example.test/active-clients');
+        assert.equal(fetchedUrls[1], 'https://crm.example.test/client-details?applywizz_id=AWL_1');
+    } finally {
+        if (originalActive === undefined) delete process.env.ACTIVE_CLIENTS_API_URL;
+        else process.env.ACTIVE_CLIENTS_API_URL = originalActive;
+        if (originalDetails === undefined) delete process.env.CLIENT_DETAILS_API_URL;
+        else process.env.CLIENT_DETAILS_API_URL = originalDetails;
+    }
+});

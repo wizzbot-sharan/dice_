@@ -97,7 +97,9 @@ function createControlActions(deps) {
         checkQueue = () => {},
         startJobRun = async () => {},
         pollLifecycle,
-        fetchImpl = fetch
+        fetchImpl = fetch,
+        activeClientsApiUrl,
+        clientDetailsApiUrl
     } = deps;
 
     function snapshotQueueState(queueState) {
@@ -622,10 +624,23 @@ function createControlActions(deps) {
         await queryDB(query, values);
     }
 
+    function resolveSyncApiUrls() {
+        const activeUrl = (activeClientsApiUrl ?? process.env.ACTIVE_CLIENTS_API_URL ?? '').trim();
+        const detailsUrl = (clientDetailsApiUrl ?? process.env.CLIENT_DETAILS_API_URL ?? '').trim();
+        if (!activeUrl) {
+            throw new Error('ACTIVE_CLIENTS_API_URL is required for client sync');
+        }
+        if (!detailsUrl) {
+            throw new Error('CLIENT_DETAILS_API_URL is required for client sync');
+        }
+        return { activeUrl, detailsUrl };
+    }
+
     async function syncClientsTask() {
+        const { activeUrl, detailsUrl } = resolveSyncApiUrls();
         sysLog('Starting Client Sync Process...');
         try {
-            const res1 = await fetchImpl('https://applywizz-ca-management.vercel.app/api/active-clients');
+            const res1 = await fetchImpl(activeUrl);
             const data1 = await res1.json();
             const activeIds = data1.applywizz_ids || [];
 
@@ -642,7 +657,9 @@ function createControlActions(deps) {
                 const batch = activeIds.slice(i, i + batchSize);
                 await Promise.all(batch.map(async (id) => {
                     try {
-                        const r = await fetchImpl(`https://www.apply-wizz.me/api/get-client-details?applywizz_id=${id}`);
+                        const targetUrl = new URL(detailsUrl);
+                        targetUrl.searchParams.set('applywizz_id', id);
+                        const r = await fetchImpl(targetUrl.toString());
                         const data2 = await r.json();
 
                         if (data2.client) {
@@ -678,6 +695,11 @@ function createControlActions(deps) {
     }
 
     const syncClientsAction = async () => {
+        try {
+            resolveSyncApiUrls();
+        } catch (err) {
+            return { status: 500, body: { error: err.message } };
+        }
         sysLog('Client Sync activated via Dashboard.');
         syncClientsTask().catch(err => sysLog(`SYNC RUN ERROR: ${err.message}`));
         return { status: 200, body: { message: 'Sync started successfully.' } };
