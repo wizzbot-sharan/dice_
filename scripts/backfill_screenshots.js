@@ -3,6 +3,14 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 const { Client } = require('pg');
 
 async function main() {
+    const bucket = process.env.AWS_BUCKET_NAME?.trim();
+    const region = process.env.AWS_REGION?.trim();
+    const basePath = process.env.AWS_S3_BASE_PATH?.trim();
+    if (!bucket || !region || !basePath) {
+        console.error('ERROR: AWS_BUCKET_NAME, AWS_REGION, and AWS_S3_BASE_PATH are required.');
+        process.exit(1);
+    }
+
     const pg = new Client({
         connectionString: process.env.DATABASE_URL,
         ssl: { rejectUnauthorized: false }
@@ -30,10 +38,6 @@ async function main() {
             console.log('All completed jobs already have screenshot URLs.');
             return;
         }
-
-        const bucket = process.env.AWS_BUCKET_NAME || 'applywizz-prod-v2';
-        const region = process.env.AWS_REGION || 'us-east-2';
-        const basePath = process.env.AWS_S3_BASE_PATH || 'dice-applications/screenshots';
 
         console.log('3. Performing ultra-fast bulk updates...');
         const batchSize = 500;
