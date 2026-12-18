@@ -19,7 +19,7 @@ Root `package.json` defines only `npm test`, a placeholder that exits with an er
 
 ## Git Workflow and CI
 
-Work on feature branches cut from `dev` (or the active feature branch). After implementing or changing a feature, run `npm test`, `cd dashboard && npm run lint`, and `npm run verify:smoke` before committing and pushing to GitHub. GitHub Actions (`.github/workflows/ci.yml`) runs unit tests, dashboard lint/build + `public/` sync check, PostgreSQL integration tests, Playwright E2E smoke, and Docker build verification on pushes and PRs to `dev`. Never push directly to `main` on your own; `.githooks/pre-push` blocks `refs/heads/main` pushes locally.
+Work on feature branches cut from `dev` (or the active feature branch). After implementing or changing a feature, run `npm test`, `cd dashboard && npm run lint`, and `npm run verify:smoke` before committing and pushing to GitHub. GitHub Actions (`.github/workflows/ci.yml`) runs unit tests, dashboard lint/build + `public/` sync check, PostgreSQL integration tests, Playwright E2E smoke, and Docker build verification on pushes and PRs to `dev`. Only after all local checks and CI pass on the feature branch, merge it into `dev`, push `dev`, and delete the merged feature branch locally and on `origin`. Never push directly to `main` on your own; `.githooks/pre-push` blocks `refs/heads/main` pushes locally.
 
 ## Patterns and Conventions
 
