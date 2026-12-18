@@ -5,17 +5,27 @@
  */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const PORT = process.env.VERIFY_PORT || '3199';
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const SERVER_PATH = path.resolve(__dirname, '../.agents/skills/verify/scripts/verify-server.js');
+const SMOKE_USERNAME = process.env.DASHBOARD_USERNAME || `smoke_${crypto.randomBytes(4).toString('hex')}`;
+const SMOKE_PASSWORD = process.env.DASHBOARD_PASSWORD || crypto.randomBytes(12).toString('hex');
+const SMOKE_AUTH_SECRET = process.env.DASHBOARD_AUTH_SECRET || crypto.randomBytes(32).toString('hex');
 
 function startVerificationServer() {
     return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [SERVER_PATH], {
-            env: { ...process.env, VERIFY_PORT: PORT },
+            env: {
+                ...process.env,
+                VERIFY_PORT: PORT,
+                DASHBOARD_USERNAME: SMOKE_USERNAME,
+                DASHBOARD_PASSWORD: SMOKE_PASSWORD,
+                DASHBOARD_AUTH_SECRET: SMOKE_AUTH_SECRET
+            },
             stdio: ['ignore', 'pipe', 'pipe']
         });
 
@@ -56,12 +66,12 @@ async function runSmoke() {
         // 1. Login: invalid + valid
         await page.goto(BASE_URL, { waitUntil: 'networkidle' });
         await page.waitForSelector('text=Dice Login');
-        await page.fill('input[placeholder="admin"]', 'admin');
+        await page.fill('input[placeholder="Enter username"]', SMOKE_USERNAME);
         await page.fill('input[placeholder="••••••••••••"]', 'wrong-pass');
         await page.click('button:has-text("Sign In")');
         await page.waitForSelector('text=Invalid username or password');
 
-        await page.fill('input[placeholder="••••••••••••"]', 'applywizz2026');
+        await page.fill('input[placeholder="••••••••••••"]', SMOKE_PASSWORD);
         await page.click('button:has-text("Sign In")');
         await page.waitForSelector('text=Dice Automation');
         await page.waitForSelector('text=AWL_1001');

@@ -1044,7 +1044,7 @@ function App() {
                   required
                   value={loginUser}
                   onChange={(e) => setLoginUser(e.target.value)}
-                  placeholder="admin"
+                  placeholder="Enter username"
                   className="w-full px-3.5 py-2.5 bg-black/25 backdrop-blur-sm border border-white/15 rounded-xl text-sm text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
                 />
               </div>

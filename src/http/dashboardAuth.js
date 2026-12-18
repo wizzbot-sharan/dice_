@@ -1,6 +1,5 @@
 const crypto = require('node:crypto');
 
-const DEFAULT_AUTH_SECRET = crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function getAuthSecret(config = process.env) {
@@ -8,7 +7,7 @@ function getAuthSecret(config = process.env) {
     if (typeof configured === 'string' && configured.trim()) {
         return configured.trim();
     }
-    return DEFAULT_AUTH_SECRET;
+    return null;
 }
 
 function signAuthToken(subject, secret, ttlMs = TOKEN_TTL_MS) {
@@ -54,13 +53,17 @@ function createLoginHandler(config = process.env) {
     return async (req, res) => {
         try {
             const { username, password } = req.body || {};
-            const expectedUser = (config.DASHBOARD_USERNAME || 'admin').trim();
-            const expectedPass = (config.DASHBOARD_PASSWORD || 'applywizz2026').trim();
+            const expectedUser = typeof config.DASHBOARD_USERNAME === 'string' ? config.DASHBOARD_USERNAME.trim() : '';
+            const expectedPass = typeof config.DASHBOARD_PASSWORD === 'string' ? config.DASHBOARD_PASSWORD.trim() : '';
+            const secret = getAuthSecret(config);
+            if (!expectedUser || !expectedPass || !secret) {
+                return res.status(503).json({ error: 'Dashboard auth is not configured' });
+            }
             const inputUser = (username ? String(username) : '').trim();
             const inputPass = (password ? String(password) : '').trim();
 
             if (inputUser === expectedUser && inputPass === expectedPass) {
-                const token = signAuthToken(inputUser, getAuthSecret(config));
+                const token = signAuthToken(inputUser, secret);
                 return res.json({ success: true, token });
             }
             return res.status(401).json({ error: 'Invalid username or password' });
@@ -72,12 +75,16 @@ function createLoginHandler(config = process.env) {
 
 function createAuthMiddleware(config = process.env) {
     return (req, res, next) => {
+        const secret = getAuthSecret(config);
+        if (!secret) {
+            return res.status(503).json({ error: 'Dashboard auth secret is not configured' });
+        }
         const authHeader = req.headers?.authorization || '';
         const match = /^Bearer\s+(.+)$/i.exec(String(authHeader).trim());
         if (!match) {
             return res.status(401).json({ error: 'Authentication required' });
         }
-        const payload = verifyAuthToken(match[1].trim(), getAuthSecret(config));
+        const payload = verifyAuthToken(match[1].trim(), secret);
         if (!payload) {
             return res.status(401).json({ error: 'Invalid or expired token' });
         }

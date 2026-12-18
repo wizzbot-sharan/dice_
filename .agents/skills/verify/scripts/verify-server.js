@@ -20,9 +20,6 @@ const PUBLIC_DIR = process.env.VERIFY_PUBLIC_DIR
     ? path.resolve(process.env.VERIFY_PUBLIC_DIR)
     : path.resolve(__dirname, '../../../../public');
 
-const DASHBOARD_USERNAME = process.env.DASHBOARD_USERNAME || 'admin';
-const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || 'applywizz2026';
-
 function createSeedStore() {
     const today = new Date().toISOString().slice(0, 10);
     const nowIso = new Date().toISOString();
@@ -366,7 +363,7 @@ function createSeedStore() {
 
 const { queryDB, actions } = createSeedStore();
 const app = createApp({
-    loginHandler: createLoginHandler({ DASHBOARD_USERNAME, DASHBOARD_PASSWORD }),
+    loginHandler: createLoginHandler(),
     requireAuth: createAuthMiddleware(),
     applicationsRouter: createApplicationsRouter({ queryDB }),
     analyticsRouter: createAnalyticsRouter({ queryDB }),

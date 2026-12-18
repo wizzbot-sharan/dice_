@@ -59,3 +59,34 @@ test('login API accepts configured credentials, returns signed token, and reject
         await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
 });
+
+test('login and auth middleware fail closed with 503 when credentials or secret are missing', async () => {
+    const app = express();
+    app.use(express.json());
+    app.post('/api/auth/login', createLoginHandler({}));
+    app.get('/api/protected', createAuthMiddleware({}), (req, res) => {
+        res.json({ ok: true });
+    });
+
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => {
+        server.once('listening', resolve);
+        server.once('error', reject);
+    });
+    try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const loginRes = await fetch(`${base}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: 'applywizz2026' })
+        });
+        assert.equal(loginRes.status, 503);
+
+        const protectedRes = await fetch(`${base}/api/protected`, {
+            headers: { Authorization: 'Bearer some.token' }
+        });
+        assert.equal(protectedRes.status, 503);
+    } finally {
+        await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+});
