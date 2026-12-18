@@ -57,3 +57,26 @@ test('scheduled merge early returns hand off existing queues to persistence and 
     assert.equal((earlyReturnBranches.match(/await completeScheduledMerge\(/g) || []).length, 2);
     assert.match(source, /const scheduledRunId = pollLifecycle\.claimScheduled\(\)/);
 });
+
+test('worker serializes syncLiveQueue, coalesces checkQueue, removes pkill, fail-closes cap queries, and keeps CRON_SCHEDULE in runtime timezone', () => {
+    assert.match(workerSource, /const serializeLiveQueueSync = createSerialOperation\(\);/);
+    const syncSection = workerSection('async function syncLiveQueue()', 'async function syncMasterBacklog()');
+    assert.match(syncSection, /return serializeLiveQueueSync\(async \(\) => \{/);
+
+    const checkQueueSection = workerSection('async function checkQueue()', 'function startCooldownEngine()');
+    assert.match(checkQueueSection, /if \(isCheckQueueRunning\)\s*\{\s*hasPendingCheckQueue = true;\s*return;\s*\}/);
+    assert.match(checkQueueSection, /while \(hasPendingCheckQueue\)/);
+
+    const terminateSection = workerSection('async function terminateJobRun(reason)', 'async function pollAndIngestNewJobs(');
+    assert.doesNotMatch(terminateSection, /pkill/);
+    assert.match(terminateSection, /FILTER\s*\([^\n]*no_apply_button[^\n]*\)\s+as\s+failed/i);
+    assert.match(terminateSection, /FILTER\s*\([^\n]*no apply button[^\n]*\)\s+as\s+failed/i);
+
+    const capSection = workerSection('async function getTodayClientCompletedCount(', 'async function startJobRun(');
+    assert.doesNotMatch(capSection, /catch\s*\([^)]*\)\s*\{\s*return 0;/);
+    assert.doesNotMatch(capSection, /return new Map\(\);/);
+
+    const cronSection = workerSource.slice(workerSource.indexOf('if (process.env.CRON_SCHEDULE)'));
+    assert.match(cronSection, /cron\.schedule\(process\.env\.CRON_SCHEDULE,\s*\(\)\s*=>\s*\{[\s\S]*?\}\);/);
+    assert.doesNotMatch(cronSection, /timezone:\s*'Asia\/Kolkata'/);
+});

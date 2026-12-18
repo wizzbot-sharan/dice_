@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { classifyRunClientResponse } from './api/runClient.js';
-import { requestJson } from './api/client.js';
+import { requestJson, getAuthToken, clearStoredAuth } from './api/client.js';
 import { createQueryRequestGate, requestCurrentQueryRefresh, resolveQueryState } from './api/queryState.js';
 import {
   format,
@@ -62,7 +62,7 @@ const EMPTY_STATS = {
 function App() {
   // Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem('applywizz_auth') === 'true';
+    return Boolean(localStorage.getItem('applywizz_token'));
   });
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
@@ -176,23 +176,39 @@ function App() {
   const [selectedClient, setSelectedClient] = useState(null); // { applywizz_id, company_email }
   const [clientJobs, setClientJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const clientJobsRequestIdRef = useRef(0);
   const [clientFilter, setClientFilter] = useState('all'); // 'all' | 'completed' | 'zoho_skipped' | 'clean' | 'failed'
-  const [previewScreenshot, setPreviewScreenshot] = useState(null); // { id, name, company, time, url }
+  const [previewScreenshot, setPreviewScreenshot] = useState(null); // { id, name, company, time, url, loading, error }
   const [screenshotZoomed, setScreenshotZoomed] = useState(false);
+  const screenshotBlobUrlRef = useRef(null);
+  const screenshotRequestIdRef = useRef(0);
+
+  const revokeScreenshotBlobUrl = () => {
+    if (screenshotBlobUrlRef.current) {
+      URL.revokeObjectURL(screenshotBlobUrlRef.current);
+      screenshotBlobUrlRef.current = null;
+    }
+  };
+
+  const closePreviewScreenshot = useCallback(() => {
+    screenshotRequestIdRef.current += 1;
+    revokeScreenshotBlobUrl();
+    setPreviewScreenshot(null);
+    setScreenshotZoomed(false);
+  }, []);
+
+  useEffect(() => () => revokeScreenshotBlobUrl(), []);
 
   useEffect(() => {
-    if (!previewScreenshot) {
-      setScreenshotZoomed(false);
-      return;
-    }
+    if (!previewScreenshot) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        setPreviewScreenshot(null);
+        closePreviewScreenshot();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewScreenshot]);
+  }, [previewScreenshot, closePreviewScreenshot]);
 
   // Per-Client Purge State
   const [clientToPurge, setClientToPurge] = useState(null);
@@ -387,7 +403,8 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: loginUser, password: loginPass })
       });
-      if (data.success) {
+      if (data.success && data.token) {
+        localStorage.setItem('applywizz_token', data.token);
         localStorage.setItem('applywizz_auth', 'true');
         setIsAuthenticated(true);
       } else {
@@ -399,10 +416,60 @@ function App() {
     setIsLoggingIn(false);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('applywizz_token');
     localStorage.removeItem('applywizz_auth');
     setIsAuthenticated(false);
+  }, []);
+
+  const openPreviewScreenshot = async (job) => {
+    const requestId = ++screenshotRequestIdRef.current;
+    revokeScreenshotBlobUrl();
+    setScreenshotZoomed(false);
+    setPreviewScreenshot({
+      id: job.id,
+      name: job.name,
+      company: job.company,
+      time: job.time,
+      url: null,
+      loading: true,
+      error: null
+    });
+    try {
+      const token = getAuthToken();
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const response = await fetch(`/api/screenshot/${job.id}`, { headers });
+      if (response.status === 401) {
+        clearStoredAuth();
+        closePreviewScreenshot();
+        handleLogout();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`Failed to load screenshot (${response.status})`);
+      }
+      const blob = await response.blob();
+      if (screenshotRequestIdRef.current !== requestId) {
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      screenshotBlobUrlRef.current = blobUrl;
+      setPreviewScreenshot(prev => (prev && prev.id === job.id
+        ? { ...prev, url: blobUrl, loading: false, error: null }
+        : prev));
+    } catch (err) {
+      if (screenshotRequestIdRef.current !== requestId) return;
+      setPreviewScreenshot(prev => (prev && prev.id === job.id
+        ? { ...prev, loading: false, error: err.message || 'Failed to load screenshot' }
+        : prev));
+    }
   };
+
+  useEffect(() => {
+    const onUnauthorized = () => handleLogout();
+    window.addEventListener('applywizz:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('applywizz:unauthorized', onUnauthorized);
+  }, [handleLogout]);
 
   // --- DATA FETCHING ---
   const formatInTz = (isoDate, tzKey = selectedTz, formatType = 'datetime') => {
@@ -463,21 +530,19 @@ function App() {
     }
   };
 
-  const fetchRuns = async () => {
+  const fetchRuns = useCallback(async () => {
     setLoadingRuns(true);
     try {
       const data = await requestJson('/api/runs');
       if (Array.isArray(data) && data.length > 0) {
         setRunsList(data);
-        if (!selectedRunId) {
-          setSelectedRunId(data[0].run_id);
-        }
+        setSelectedRunId(prev => prev || data[0].run_id);
       }
     } catch (e) {
       console.error('Error fetching runs:', e);
     }
     setLoadingRuns(false);
-  };
+  }, []);
 
   const fetchStats = useCallback(async () => {
     const queryKey = statsQueryKey;
@@ -529,8 +594,8 @@ function App() {
     });
   };
 
-  const fetchErrors = async () => {
-    const queryKey = errorsQueryKey;
+  const fetchErrors = useCallback(async () => {
+    const queryKey = JSON.stringify([selectedTz, viewMode, selectedRunId, fromDate, toDate]);
     const requestId = ++errorsRequestIdRef.current;
     setLoadingErrors(true);
     setErrorsError('');
@@ -556,14 +621,14 @@ function App() {
         setLoadingErrors(false);
       }
     }
-  };
+  }, [fromDate, selectedRunId, selectedTz, toDate, viewMode]);
 
-  const fetchLogs = () => refreshLogs(() => requestJson('/api/logs'), {
+  const fetchLogs = useCallback(() => refreshLogs(() => requestJson('/api/logs'), {
     setLogs,
     setError: setLogsError
-  });
+  }), []);
 
-  const fetchBlacklistedClients = async () => {
+  const fetchBlacklistedClients = useCallback(async () => {
     setLoadingBlacklist(true);
     try {
       const data = await requestJson('/api/blacklisted-clients');
@@ -572,7 +637,7 @@ function App() {
       console.error('Error fetching blacklisted clients:', err);
     }
     setLoadingBlacklist(false);
-  };
+  }, []);
 
   const formatFriendly = (isoStr) => {
     if (!isoStr) return '';
@@ -601,10 +666,10 @@ function App() {
     setIsDatePickerOpen(false);
   };
 
-  const openClientModal = async (client) => {
-    setSelectedClient(client);
+  const loadClientJobs = useCallback(async (client) => {
+    if (!client) return;
+    const requestId = ++clientJobsRequestIdRef.current;
     setClientJobs([]);
-    setClientFilter('all');
     setLoadingJobs(true);
     let url = `/api/jobs/${encodeURIComponent(client.applywizz_id)}?tz=${encodeURIComponent(selectedTz)}`;
     if (viewMode === 'run' && selectedRunId) {
@@ -614,11 +679,26 @@ function App() {
     }
     try {
       const data = await requestJson(url);
+      if (requestId !== clientJobsRequestIdRef.current) return;
       setClientJobs(Array.isArray(data) ? data : []);
     } catch (e) {
+      if (requestId !== clientJobsRequestIdRef.current) return;
       console.error('Error loading client jobs:', e);
+    } finally {
+      if (requestId === clientJobsRequestIdRef.current) {
+        setLoadingJobs(false);
+      }
     }
-    setLoadingJobs(false);
+  }, [fromDate, selectedRunId, selectedTz, toDate, viewMode]);
+
+  const openClientModal = (client) => {
+    setSelectedClient(client);
+    setClientFilter('all');
+  };
+
+  const closeClientModal = () => {
+    clientJobsRequestIdRef.current += 1;
+    setSelectedClient(null);
   };
 
   const handleConfirmPurge = async () => {
@@ -847,22 +927,36 @@ function App() {
 
   // Reactive data fetching
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchRuns();
-      fetchStats();
-      fetchErrors();
-      fetchLogs();
-      fetchBlacklistedClients();
-      const interval = setInterval(fetchLogs, 4000);
-      return () => clearInterval(interval);
-    }
-  }, [isAuthenticated, fromDate, toDate, selectedTz, viewMode, selectedRunId]);
+    if (!isAuthenticated) return;
+    const loadDashboardData = async () => {
+      await Promise.all([
+        fetchRuns(),
+        fetchStats(),
+        fetchErrors(),
+        fetchLogs(),
+        fetchBlacklistedClients()
+      ]);
+    };
+    loadDashboardData();
+  }, [isAuthenticated, fetchRuns, fetchStats, fetchErrors, fetchLogs, fetchBlacklistedClients]);
 
   useEffect(() => {
-    if (selectedClient) {
-      openClientModal(selectedClient);
-    }
-  }, [selectedTz]);
+    if (!isAuthenticated || activeSection !== 'logs') return;
+    const pollLogs = async () => {
+      await fetchLogs();
+    };
+    pollLogs();
+    const interval = setInterval(fetchLogs, 4000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated, activeSection, fetchLogs]);
+
+  useEffect(() => {
+    if (!selectedClient) return;
+    const reloadClientJobs = async () => {
+      await loadClientJobs(selectedClient);
+    };
+    reloadClientJobs();
+  }, [selectedClient, loadClientJobs]);
 
   // Derived Client Modal Stats
   const clientCompleted = clientJobs.filter(j => j.status === 'Completed').length;
@@ -950,7 +1044,7 @@ function App() {
                   required
                   value={loginUser}
                   onChange={(e) => setLoginUser(e.target.value)}
-                  placeholder="admin"
+                  placeholder="Enter username"
                   className="w-full px-3.5 py-2.5 bg-black/25 backdrop-blur-sm border border-white/15 rounded-xl text-sm text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
                 />
               </div>
@@ -1368,6 +1462,7 @@ function App() {
           />}
 
           {activeSection === 'graphs' && <GraphsModal
+            key={selectedTz}
             inline
             isOpen={true}
             onClose={() => setActiveSection('all-stats')}
@@ -1434,7 +1529,7 @@ function App() {
               </div>
 
               <button
-                onClick={() => setSelectedClient(null)}
+                onClick={closeClientModal}
                 className="p-1.5 hover:bg-zinc-800 rounded-xl text-zinc-400 hover:text-zinc-100 transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -1597,13 +1692,7 @@ function App() {
                               {job.screenshot ? (
                                 <button
                                   type="button"
-                                  onClick={() => setPreviewScreenshot({
-                                    id: job.id,
-                                    name: job.name,
-                                    company: job.company,
-                                    time: job.time,
-                                    url: `/api/screenshot/${job.id}`
-                                  })}
+                                  onClick={() => openPreviewScreenshot(job)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-blue-400 hover:text-blue-300 rounded-lg text-[11px] font-medium transition-all border border-zinc-700 hover:border-blue-500/40"
                                   title="View screenshot proof"
                                 >
@@ -2044,7 +2133,7 @@ function App() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-150">
           <div
             className="fixed inset-0"
-            onClick={() => setPreviewScreenshot(null)}
+            onClick={closePreviewScreenshot}
           />
 
           <div className="relative z-10 w-full max-w-5xl h-[90vh] max-h-[90vh] bg-[#000000] border border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
@@ -2083,19 +2172,21 @@ function App() {
                     </>
                   )}
                 </button>
-                <a
-                  href={previewScreenshot.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white rounded-xl text-xs font-semibold transition-all border border-zinc-700"
-                  title="Open full image in a new tab"
-                >
-                  <span>Open in New Tab</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {previewScreenshot.url && (
+                  <a
+                    href={previewScreenshot.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white rounded-xl text-xs font-semibold transition-all border border-zinc-700"
+                    title="Open full image in a new tab"
+                  >
+                    <span>Open in New Tab</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
                 <button
                   type="button"
-                  onClick={() => setPreviewScreenshot(null)}
+                  onClick={closePreviewScreenshot}
                   className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-100 transition-colors"
                   title="Close preview (Esc)"
                 >
@@ -2106,17 +2197,23 @@ function App() {
 
             {/* Screenshot Image Body */}
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto p-4 sm:p-6 bg-zinc-950/60 flex justify-center items-start">
-              <img
-                src={previewScreenshot.url}
-                alt="Dice Application Proof"
-                onClick={() => setScreenshotZoomed(prev => !prev)}
-                className={`rounded-xl border border-zinc-800 shadow-2xl transition-all duration-150 ${screenshotZoomed
-                    ? 'max-w-none w-auto cursor-zoom-out'
-                    : 'max-w-full h-auto object-contain cursor-zoom-in'
-                  }`}
-                title={screenshotZoomed ? "Click to fit width" : "Click to view full size"}
-                loading="lazy"
-              />
+              {previewScreenshot.loading ? (
+                <div className="py-12 text-sm text-zinc-400">Loading screenshot...</div>
+              ) : previewScreenshot.error ? (
+                <div className="py-12 text-sm text-red-400">{previewScreenshot.error}</div>
+              ) : previewScreenshot.url ? (
+                <img
+                  src={previewScreenshot.url}
+                  alt="Dice Application Proof"
+                  onClick={() => setScreenshotZoomed(prev => !prev)}
+                  className={`rounded-xl border border-zinc-800 shadow-2xl transition-all duration-150 ${screenshotZoomed
+                      ? 'max-w-none w-auto cursor-zoom-out'
+                      : 'max-w-full h-auto object-contain cursor-zoom-in'
+                    }`}
+                  title={screenshotZoomed ? "Click to fit width" : "Click to view full size"}
+                  loading="lazy"
+                />
+              ) : null}
             </div>
           </div>
         </div>

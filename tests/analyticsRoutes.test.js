@@ -57,3 +57,29 @@ test('graph-data JSON and XML keep their content types and response formats', as
         assert.match(body, /<TotalCompletedJobs>2<\/TotalCompletedJobs>/);
     });
 });
+
+test('graph-data XML escapes query parameters and error messages', async () => {
+    await withServer(async () => [], async base => {
+        const xml = await fetch(
+            `${base}/api/analytics/graph-data.xml?tz=${encodeURIComponent('UTC"><injected/>')}&from=${encodeURIComponent('2026-12<t>')}&to=${encodeURIComponent('2026-12&"')}&date=${encodeURIComponent("2026-12'<")}`
+        );
+        assert.equal(xml.status, 200);
+        const body = await xml.text();
+        assert.equal(body.includes('<INJECTED/>'), false);
+        assert.equal(body.includes('<t>'), false);
+        assert.match(body, /<Timezone>UTC&quot;&gt;&lt;INJECTED\/&gt;<\/Timezone>/);
+        assert.match(body, /<From>2026-12&lt;t&gt;<\/From>/);
+        assert.match(body, /<To>2026-12&amp;&quot;<\/To>/);
+        assert.match(body, /<Date>2026-12&apos;&lt;<\/Date>/);
+    });
+
+    await withServer(async () => {
+        throw new Error('<script>alert("xss")</script>');
+    }, async base => {
+        const xml = await fetch(`${base}/api/analytics/graph-data.xml`);
+        assert.equal(xml.status, 500);
+        const body = await xml.text();
+        assert.equal(body.includes('<script>'), false);
+        assert.match(body, /<Message>&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;<\/Message>/);
+    });
+});

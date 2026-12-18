@@ -76,8 +76,12 @@ if (process.env.AWS_REGION && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_S
     process.exit(1);
 }
 
-const s3Bucket = process.env.AWS_BUCKET_NAME || 'applywizz-prod-v2';
-const s3BasePath = process.env.AWS_S3_BASE_PATH || 'dice-applications/screenshots';
+const s3Bucket = process.env.AWS_BUCKET_NAME?.trim();
+const s3BasePath = process.env.AWS_S3_BASE_PATH?.trim();
+if (!s3Bucket || !s3BasePath) {
+    console.error('ERROR: AWS_BUCKET_NAME and AWS_S3_BASE_PATH are required.');
+    process.exit(1);
+}
 
 // --- UTILITIES ---
 function sleep(ms) {

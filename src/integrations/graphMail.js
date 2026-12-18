@@ -22,67 +22,103 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
-/**
- * Formats the 5:00 PM IST automation start email.
- * @param {number} activeClientsCount
- * @returns {{ subject: string, content: string, contentType: 'Text' }}
- */
-function formatStartMail(activeClientsCount) {
-    return {
-        subject: 'Dice automation Start',
-        content: `5pm dice automation has started for ${activeClientsCount} clients`,
-        contentType: 'Text'
-    };
+function formatIstTimestamp(value = new Date()) {
+    const date = value instanceof Date ? value : new Date(value);
+    const valid = Number.isNaN(date.getTime()) ? new Date() : date;
+    const formatted = new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+    }).format(valid);
+    return `${formatted} IST`;
 }
 
 /**
- * Formats the 2:00 AM IST automation stop summary report email.
- * @param {{
- *   runId: string,
- *   clientsWithApplied: number,
- *   totalApplications: number,
- *   totalFailed?: number,
- *   clientBreakdown: Array<{ applywizz_id: string, full_name?: string, completed_count: number, failed_count: number, failure_reasons?: string }>
- * }} report
+ * Formats the automation start email.
+ * @param {number|{ activeClientsCount: number, runId?: string, startedAt?: Date|string|number }} input
  * @returns {{ subject: string, content: string, contentType: 'HTML' }}
  */
-function formatStopReportMail({ runId, clientsWithApplied, totalApplications, totalFailed = 0, clientBreakdown = [] }) {
-    const rowsHtml = clientBreakdown.length > 0
-        ? clientBreakdown.map(c => `
-            <tr>
-                <td style="padding:6px 10px;border:1px solid #ddd;">${escapeHtml(c.applywizz_id)}</td>
-                <td style="padding:6px 10px;border:1px solid #ddd;">${escapeHtml(c.full_name || '-')}</td>
-                <td style="padding:6px 10px;border:1px solid #ddd;text-align:right;">${escapeHtml(c.completed_count)}</td>
-                <td style="padding:6px 10px;border:1px solid #ddd;text-align:right;">${escapeHtml(c.failed_count)}</td>
-                <td style="padding:6px 10px;border:1px solid #ddd;">${escapeHtml(c.failure_reasons || '-')}</td>
-            </tr>`).join('')
-        : '<tr><td colspan="5" style="padding:8px 10px;border:1px solid #ddd;">No client applications recorded.</td></tr>';
+function formatStartMail(input) {
+    const opts = typeof input === 'object' && input !== null
+        ? input
+        : { activeClientsCount: input };
+    const activeClientsCount = Number(opts.activeClientsCount ?? 0);
+    const startedIst = formatIstTimestamp(opts.startedAt);
+    const items = [];
+    if (opts.runId) {
+        items.push(`<li><strong>Run ID:</strong> ${escapeHtml(opts.runId)}</li>`);
+    }
+    items.push(`<li><strong>Started at:</strong> ${escapeHtml(startedIst)}</li>`);
+    items.push(`<li><strong>Active clients:</strong> ${escapeHtml(activeClientsCount)}</li>`);
 
     const content = `
         <div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">
-            <p><strong>2am dice automation stop - report</strong> (${escapeHtml(runId)})</p>
-            <p>
-                <strong>Clients with 1+ applied:</strong> ${escapeHtml(clientsWithApplied)}<br/>
-                <strong>Total applications made:</strong> ${escapeHtml(totalApplications)}<br/>
-                <strong>Total failed attempts:</strong> ${escapeHtml(totalFailed)}
-            </p>
-            <table style="border-collapse:collapse;width:100%;max-width:800px;font-size:13px;">
-                <thead>
-                    <tr style="background:#f4f4f4;">
-                        <th style="padding:6px 10px;border:1px solid #ddd;text-align:left;">Client ID</th>
-                        <th style="padding:6px 10px;border:1px solid #ddd;text-align:left;">Name</th>
-                        <th style="padding:6px 10px;border:1px solid #ddd;text-align:right;">Applied</th>
-                        <th style="padding:6px 10px;border:1px solid #ddd;text-align:right;">Failed</th>
-                        <th style="padding:6px 10px;border:1px solid #ddd;text-align:left;">Failure Reasons</th>
-                    </tr>
-                </thead>
-                <tbody>${rowsHtml}</tbody>
-            </table>
+            <p><strong>Dice Automation Run Started</strong></p>
+            <ul style="margin:8px 0;padding-left:20px;line-height:1.6;">
+                ${items.join('\n                ')}
+            </ul>
         </div>
     `.trim();
 
     return {
-        subject: 'dice automation ended',
+        subject: '[Dice] Run Started',
+        content,
+        contentType: 'HTML'
+    };
+}
+
+/**
+ * Formats the automation stop summary email.
+ * @param {{
+ *   runId: string,
+ *   stopReason?: string,
+ *   clientsWithApplied: number,
+ *   totalApplications: number,
+ *   preflightSkipped?: number,
+ *   totalFailed?: number,
+ *   endedAt?: Date|string|number
+ * }} report
+ * @returns {{ subject: string, content: string, contentType: 'HTML' }}
+ */
+function formatStopReportMail({
+    runId,
+    stopReason = '',
+    clientsWithApplied,
+    totalApplications,
+    preflightSkipped = 0,
+    totalFailed = 0,
+    endedAt
+}) {
+    const endedIst = formatIstTimestamp(endedAt);
+    const items = [
+        `<li><strong>Run ID:</strong> ${escapeHtml(runId)}</li>`
+    ];
+    if (stopReason) {
+        items.push(`<li><strong>Stop reason:</strong> ${escapeHtml(stopReason)}</li>`);
+    }
+    items.push(
+        `<li><strong>Ended at:</strong> ${escapeHtml(endedIst)}</li>`,
+        `<li><strong>Clients with 1+ applied:</strong> ${escapeHtml(clientsWithApplied)}</li>`,
+        `<li><strong>Total applications made:</strong> ${escapeHtml(totalApplications)}</li>`,
+        `<li><strong>Preflight skipped:</strong> ${escapeHtml(preflightSkipped)}</li>`,
+        `<li><strong>Total failed:</strong> ${escapeHtml(totalFailed)}</li>`
+    );
+
+    const content = `
+        <div style="font-family:Arial,sans-serif;font-size:14px;color:#222;">
+            <p><strong>Dice Automation Run Summary</strong></p>
+            <ul style="margin:8px 0;padding-left:20px;line-height:1.6;">
+                ${items.join('\n                ')}
+            </ul>
+        </div>
+    `.trim();
+
+    return {
+        subject: '[Dice] Run Ended',
         content,
         contentType: 'HTML'
     };
@@ -184,8 +220,8 @@ const STOP_REPORT_BREAKDOWN_SQL = `
         SELECT
             applywizz_id,
             COUNT(*) FILTER (WHERE status = 'Completed')::int as completed_count,
-            COUNT(*) FILTER (WHERE status != 'Completed')::int as failed_count,
-            STRING_AGG(DISTINCT NULLIF(reason, ''), ', ') FILTER (WHERE status != 'Completed') as failure_reasons
+            COUNT(*) FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%')::int as failed_count,
+            STRING_AGG(DISTINCT NULLIF(reason, ''), ', ') FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%') as failure_reasons
         FROM dicev2_applied_jobs
         WHERE run_id = $1
         GROUP BY applywizz_id
