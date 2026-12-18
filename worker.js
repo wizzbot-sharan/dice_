@@ -411,7 +411,7 @@ async function terminateJobRun(reason) {
             const stats = await queryDB(`
                 SELECT 
                     COUNT(*) FILTER (WHERE status = 'Completed') as completed,
-                    COUNT(*) FILTER (WHERE status != 'Completed') as failed
+                    COUNT(*) FILTER (WHERE status != 'Completed' AND COALESCE(reason, '') NOT ILIKE '%no_apply_button%' AND COALESCE(reason, '') NOT ILIKE '%no apply button%') as failed
                 FROM dicev2_applied_jobs WHERE run_id = $1
             `, [runIdToFinalize]);
             await queryDB(`

@@ -69,6 +69,8 @@ test('worker serializes syncLiveQueue, coalesces checkQueue, removes pkill, fail
 
     const terminateSection = workerSection('async function terminateJobRun(reason)', 'async function pollAndIngestNewJobs(');
     assert.doesNotMatch(terminateSection, /pkill/);
+    assert.match(terminateSection, /FILTER\s*\([^\n]*no_apply_button[^\n]*\)\s+as\s+failed/i);
+    assert.match(terminateSection, /FILTER\s*\([^\n]*no apply button[^\n]*\)\s+as\s+failed/i);
 
     const capSection = workerSection('async function getTodayClientCompletedCount(', 'async function startJobRun(');
     assert.doesNotMatch(capSection, /catch\s*\([^)]*\)\s*\{\s*return 0;/);

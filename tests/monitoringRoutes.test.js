@@ -24,6 +24,8 @@ test('GET /api/runs returns rows and preserves database error response', async (
         assert.deepEqual(await response.json(), [{ run_id: 'r1', status: 'Completed' }]);
     });
     assert.match(sql, /^\n {12}SELECT \n {16}r\.id,/m);
+    assert.match(sql, /FILTER\s*\([^\n]*no_apply_button[^\n]*\)\s+as\s+failed/i);
+    assert.match(sql, /FILTER\s*\([^\n]*no apply button[^\n]*\)\s+as\s+failed/i);
     await withServer({ queryDB: async () => { throw new Error('db unavailable'); }, flushLogs: async () => {}, loadScreenshot: async () => null }, async base => {
         const response = await fetch(`${base}/api/runs`);
         assert.equal(response.status, 500);
