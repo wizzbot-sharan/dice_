@@ -58,7 +58,7 @@ test('scheduled merge early returns hand off existing queues to persistence and 
     assert.match(source, /const scheduledRunId = pollLifecycle\.claimScheduled\(\)/);
 });
 
-test('worker serializes syncLiveQueue, coalesces checkQueue, removes pkill, fail-closes cap queries, and schedules cron in IST', () => {
+test('worker serializes syncLiveQueue, coalesces checkQueue, removes pkill, fail-closes cap queries, and keeps CRON_SCHEDULE in runtime timezone', () => {
     assert.match(workerSource, /const serializeLiveQueueSync = createSerialOperation\(\);/);
     const syncSection = workerSection('async function syncLiveQueue()', 'async function syncMasterBacklog()');
     assert.match(syncSection, /return serializeLiveQueueSync\(async \(\) => \{/);
@@ -75,5 +75,6 @@ test('worker serializes syncLiveQueue, coalesces checkQueue, removes pkill, fail
     assert.doesNotMatch(capSection, /return new Map\(\);/);
 
     const cronSection = workerSource.slice(workerSource.indexOf('if (process.env.CRON_SCHEDULE)'));
-    assert.match(cronSection, /cron\.schedule\(process\.env\.CRON_SCHEDULE,\s*\(\)\s*=>\s*\{[\s\S]*?\},\s*\{\s*timezone:\s*'Asia\/Kolkata'\s*\}\)/);
+    assert.match(cronSection, /cron\.schedule\(process\.env\.CRON_SCHEDULE,\s*\(\)\s*=>\s*\{[\s\S]*?\}\);/);
+    assert.doesNotMatch(cronSection, /timezone:\s*'Asia\/Kolkata'/);
 });

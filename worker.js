@@ -959,8 +959,6 @@ if (process.env.CRON_SCHEDULE) {
     sysLog(`Starting Railway Node-Cron Scheduler: ${process.env.CRON_SCHEDULE}`);
     cron.schedule(process.env.CRON_SCHEDULE, () => {
         startJobRun(true).catch(err => sysLog(`CRON ERROR: ${err.message}`));
-    }, {
-        timezone: 'Asia/Kolkata'
     });
 
     // Auto-resume today's run if container restarted within 4 hours after scheduled cron time
