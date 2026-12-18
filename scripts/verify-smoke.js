@@ -65,6 +65,11 @@ async function runSmoke() {
         await page.click('button:has-text("Sign In")');
         await page.waitForSelector('text=Dice Automation');
         await page.waitForSelector('text=AWL_1001');
+        const token = await page.evaluate(() => localStorage.getItem('applywizz_token'));
+        assert.ok(token, 'Expected applywizz_token in localStorage after login');
+        const authHeaders = { Authorization: `Bearer ${token}` };
+        const unauthStats = await fetch(`${BASE_URL}/api/stats`);
+        assert.equal(unauthStats.status, 401);
         console.log('PASS: login');
 
         // 2. Clients & controls: search, client modal, cap-extension 409 check
@@ -81,7 +86,7 @@ async function runSmoke() {
 
         const capRes = await fetch(`${BASE_URL}/api/run-client`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({ applywizz_id: 'AWL_1001' })
         });
         assert.equal(capRes.status, 409);
@@ -103,12 +108,12 @@ async function runSmoke() {
         // 4. Analytics & Graphs + JSON/XML export
         await page.click('nav[aria-label="Workspace Sections"] button:has-text("Graphs")');
         await page.waitForSelector('text=Daily');
-        const jsonRes = await fetch(`${BASE_URL}/api/analytics/graph-data.json`);
+        const jsonRes = await fetch(`${BASE_URL}/api/analytics/graph-data.json`, { headers: authHeaders });
         assert.equal(jsonRes.status, 200);
         const graphJson = await jsonRes.json();
         assert.equal(graphJson.summary.totalCompletedJobs, 11);
         assert.equal(graphJson.summary.totalUniqueClients, 2);
-        const xmlRes = await fetch(`${BASE_URL}/api/analytics/graph-data.xml`);
+        const xmlRes = await fetch(`${BASE_URL}/api/analytics/graph-data.xml`, { headers: authHeaders });
         assert.equal(xmlRes.status, 200);
         console.log('PASS: analytics-graphs');
 

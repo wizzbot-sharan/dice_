@@ -4,13 +4,12 @@ const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/clien
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
-const { exec } = require('child_process');
 const { buildExistingJobKeys, filterUnqueuedJobs } = require('./src/automation/queueHelpers');
 const { sendGraphMail, formatStartMail, formatStopReportMail, claimActiveRunId, STOP_REPORT_BREAKDOWN_SQL } = require('./src/integrations/graphMail');
 const zohoMailReader = require('./src/integrations/zohoMailReader');
 const { createZohoClient } = require('./src/integrations/zohoMail');
 const { createDiceRunner } = require('./src/automation/diceRunner');
-const { createLoginHandler } = require('./src/http/dashboardAuth');
+const { createLoginHandler, createAuthMiddleware } = require('./src/http/dashboardAuth');
 const { createJobQueueState } = require('./src/automation/jobQueue');
 const { createApplicationsRouter } = require('./src/http/routes/applications');
 const { createAnalyticsRouter } = require('./src/http/routes/analytics');
@@ -107,6 +106,7 @@ let isRunActive = false;
 let isArchivingInProgress = false;
 let currentRunId = null;
 const serializeBacklogSync = createSerialOperation();
+const serializeLiveQueueSync = createSerialOperation();
 const singleFlightDailyRun = createSingleFlight();
 const pollLifecycle = createPollLifecycle({
     onPoll: pollAndIngestNewJobs,
@@ -198,23 +198,25 @@ function printDashboard() {
 
 // --- DB SYNC HELPERS ---
 async function syncLiveQueue() {
-    try {
-        if (jobQueue.length === 0) {
+    return serializeLiveQueueSync(async () => {
+        try {
+            if (jobQueue.length === 0) {
+                await queryDB('TRUNCATE TABLE dicev2_live_queue');
+                return;
+            }
+            const values = [];
+            const flatParams = [];
+            let counter = 1;
+            for (const j of jobQueue) {
+                values.push(`($${counter++}, $${counter++}, $${counter++}, $${counter++})`);
+                flatParams.push(j.applywizz_id, j.url, j.status, j.cooldown_until);
+            }
             await queryDB('TRUNCATE TABLE dicev2_live_queue');
-            return;
+            await queryDB(`INSERT INTO dicev2_live_queue (applywizz_id, url, status, cooldown_until) VALUES ${values.join(',')}`, flatParams);
+        } catch (err) {
+            sysLog(`Warning: Failed to sync live queue to DB (${err.message}). Continuing.`);
         }
-        const values = [];
-        const flatParams = [];
-        let counter = 1;
-        for (const j of jobQueue) {
-            values.push(`($${counter++}, $${counter++}, $${counter++}, $${counter++})`);
-            flatParams.push(j.applywizz_id, j.url, j.status, j.cooldown_until);
-        }
-        await queryDB('TRUNCATE TABLE dicev2_live_queue');
-        await queryDB(`INSERT INTO dicev2_live_queue (applywizz_id, url, status, cooldown_until) VALUES ${values.join(',')}`, flatParams);
-    } catch (err) {
-        sysLog(`Warning: Failed to sync live queue to DB (${err.message}). Continuing.`);
-    }
+    });
 }
 
 async function syncMasterBacklog() {
@@ -264,7 +266,26 @@ const {
 
 // --- QUEUE MANAGER ---
 
+let isCheckQueueRunning = false;
+let hasPendingCheckQueue = false;
+
 async function checkQueue() {
+    if (isCheckQueueRunning) {
+        hasPendingCheckQueue = true;
+        return;
+    }
+    isCheckQueueRunning = true;
+    try {
+        do {
+            hasPendingCheckQueue = false;
+            await runCheckQueuePass();
+        } while (hasPendingCheckQueue);
+    } finally {
+        isCheckQueueRunning = false;
+    }
+}
+
+async function runCheckQueuePass() {
     if (!isWithinOperatingHours()) {
         if (isRunActive || activeWorkers > 0 || jobQueue.length > 0) {
             sysLog('[QUEUE-GATE] Current time/day is outside active operating schedule. Enforcing standby.');
@@ -327,7 +348,7 @@ async function checkQueue() {
     printDashboard();
 
     runAutomation(nextJob).finally(() => { });
-    checkQueue();
+    checkQueue().catch(err => sysLog(`[QUEUE] Dispatch error: ${err.message}`));
 }
 
 function startCooldownEngine() {
@@ -347,7 +368,7 @@ function startCooldownEngine() {
 
         if (expiredClients.length > 0) {
             await syncLiveQueue();
-            checkQueue();
+            checkQueue().catch(err => sysLog(`[QUEUE] Dispatch error: ${err.message}`));
         }
 
         if (jobQueue.length === 0 && masterBacklog.length === 0 && activeWorkers === 0) {
@@ -438,18 +459,14 @@ async function terminateJobRun(reason) {
 
     await queryDB("DELETE FROM trigger_client WHERE status != 'purged'").catch(() => { });
 
-    exec('pkill -f chrome', (err) => {
-        if (!err) sysLog("Assassinated stray Chrome zombie processes.");
+    if (global.gc) {
+        global.gc();
+        sysLog("Forced V8 Garbage Collection complete.");
+    } else {
+        sysLog("Garbage Collection not exposed.");
+    }
 
-        if (global.gc) {
-            global.gc();
-            sysLog("Forced V8 Garbage Collection complete.");
-        } else {
-            sysLog("Garbage Collection not exposed.");
-        }
-
-        sysLog("Chromium terminated and Memory flushed. Standing by for next Cron trigger...");
-    });
+    sysLog("Chromium terminated and Memory flushed. Standing by for next Cron trigger...");
 }
 
 async function pollAndIngestNewJobs(clientId, runId, pollToken) {
@@ -528,7 +545,7 @@ async function pollAndIngestNewJobs(clientId, runId, pollToken) {
         if (jobQueue.some(j => j.status === 'PENDING')) {
             await ensureBrowserOpen(runId);
             if (!pollLifecycle.isCurrentPoll(runId, pollToken)) return;
-            checkQueue();
+            checkQueue().catch(err => sysLog(`[QUEUE] Dispatch error: ${err.message}`));
         }
     } catch (err) {
         sysLog(`[POLLER ERROR] Error during background backlog polling: ${err.message}`);
@@ -586,40 +603,31 @@ const { ensureBrowserOpen, performBrowserRestart, runAutomation } = createDiceRu
 });
 
 async function getTodayClientCompletedCount(applywizz_id) {
-    try {
-        const res = await queryDB(`
-            SELECT COUNT(*) as count 
-            FROM dicev2_applied_jobs 
-            WHERE applywizz_id = $1 
-              AND status = 'Completed' 
-              AND ((time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date = 
-                  ((NOW() AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date
-        `, [applywizz_id]);
-        return parseInt(res[0]?.count || 0, 10);
-    } catch (e) {
-        return 0;
-    }
+    const res = await queryDB(`
+        SELECT COUNT(*) as count 
+        FROM dicev2_applied_jobs 
+        WHERE applywizz_id = $1 
+          AND status = 'Completed' 
+          AND ((time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date = 
+              ((NOW() AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date
+    `, [applywizz_id]);
+    return parseInt(res[0]?.count || 0, 10);
 }
 
 async function getTodayCompletedCountsMap() {
-    try {
-        const rows = await queryDB(`
-            SELECT applywizz_id, COUNT(*) as count 
-            FROM dicev2_applied_jobs 
-            WHERE status = 'Completed' 
-              AND ((time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date = 
-                  ((NOW() AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date
-            GROUP BY applywizz_id
-        `);
-        const map = new Map();
-        for (const r of rows) {
-            map.set(r.applywizz_id, parseInt(r.count, 10));
-        }
-        return map;
-    } catch (e) {
-        sysLog(`Warning: Failed to fetch today completed counts map: ${e.message}`);
-        return new Map();
+    const rows = await queryDB(`
+        SELECT applywizz_id, COUNT(*) as count 
+        FROM dicev2_applied_jobs 
+        WHERE status = 'Completed' 
+          AND ((time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date = 
+              ((NOW() AT TIME ZONE 'Asia/Kolkata') - INTERVAL '17 hours')::date
+        GROUP BY applywizz_id
+    `);
+    const map = new Map();
+    for (const r of rows) {
+        map.set(r.applywizz_id, parseInt(r.count, 10));
     }
+    return map;
 }
 
 async function startJobRun(isFresh = true) {
@@ -682,7 +690,13 @@ async function startJobRun(isFresh = true) {
 
         const clientsToPrecheck = newJobs.map(r => ({ email_id: r.email_id, applywizz_id: r.applywizz_id }));
         const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
-        const todayCountsMap = await getTodayCompletedCountsMap();
+        let todayCountsMap;
+        try {
+            todayCountsMap = await getTodayCompletedCountsMap();
+        } catch (err) {
+            sysLog(`[MERGE] Aborting merge due to cap query error: ${err.message}`);
+            return;
+        }
         for (const [uid, count] of todayCountsMap.entries()) {
             clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
         }
@@ -705,7 +719,7 @@ async function startJobRun(isFresh = true) {
         }
 
         if (!pollLifecycle.isCurrent(scheduledRunId) || !isRunActive || !isWithinOperatingHours()) return;
-        checkQueue();
+        checkQueue().catch(err => sysLog(`[QUEUE] Dispatch error: ${err.message}`));
         sysLog(`[MERGE] Merged ${newJobs.length} fresh jobs for remaining clients. Active queue size: ${jobQueue.length}, Backlog: ${masterBacklog.length}`);
         return;
     }
@@ -758,7 +772,15 @@ async function startJobRun(isFresh = true) {
     const precheckedClients = await precheckZohoConnections(clientsToPrecheck);
 
     // Batch query today completed counts for all clients in 1 single query
-    const todayCountsMap = await getTodayCompletedCountsMap();
+    let todayCountsMap;
+    try {
+        todayCountsMap = await getTodayCompletedCountsMap();
+    } catch (err) {
+        sysLog(`[RUN] Aborting scheduled run due to cap query error: ${err.message}`);
+        pollLifecycle.stop();
+        isRunActive = false;
+        return;
+    }
     for (const [uid, count] of todayCountsMap.entries()) {
         clientSuccessCounts[uid] = Math.max(clientSuccessCounts[uid] || 0, count);
     }
@@ -780,7 +802,7 @@ async function startJobRun(isFresh = true) {
     if (!pollLifecycle.isCurrent(scheduledRunId) || !isRunActive || !isWithinOperatingHours()) return;
 
     sysLog('Starting Queue Manager...');
-    checkQueue();
+    checkQueue().catch(err => sysLog(`[QUEUE] Dispatch error: ${err.message}`));
 }
 
 // --- EXPRESS DASHBOARD SERVER ---
@@ -837,8 +859,15 @@ const controlsRouter = createControlsRouter({
     }
 });
 
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean);
+
 const app = createApp({
     loginHandler: createLoginHandler(),
+    requireAuth: createAuthMiddleware(),
+    allowedOrigins,
     applicationsRouter: createApplicationsRouter({ queryDB }),
     analyticsRouter: createAnalyticsRouter({ queryDB }),
     monitoringRouter: createMonitoringRouter({

@@ -135,7 +135,8 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
                 const headers = ['id', 'time', 'run_id', 'applywizz_id', 'name', 'company', 'url', 'reason', 'screenshot', 'screenshot_api_url'];
                 const escapeCsv = val => {
                     const str = val == null ? '' : String(val);
-                    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+                    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+                    return /[",\n\r]/.test(neutralized) ? `"${neutralized.replace(/"/g, '""')}"` : neutralized;
                 };
                 const lines = [
                     headers.join(','),

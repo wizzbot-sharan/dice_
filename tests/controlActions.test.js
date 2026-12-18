@@ -189,6 +189,36 @@ test('saveClientCredentialsAction and resetClientCredentialsAction update map an
     assert.equal(reset.body.client.active_email, 'default@example.com');
 });
 
+test('saveClientCredentialsAction and resetClientCredentialsAction reject path traversal applywizz_id', async () => {
+    const unlinked = [];
+    const queries = [];
+    const { deps } = createBaseDeps({
+        fs: {
+            existsSync: () => true,
+            unlinkSync: p => unlinked.push(p)
+        },
+        queryDB: async (sql, params) => {
+            queries.push({ sql, params });
+            return [];
+        }
+    });
+    const actions = createControlActions(deps);
+
+    for (const badId of ['../evil', '..\\evil', 'a/b', 'AWL 1']) {
+        const saveRes = await actions.saveClientCredentialsAction({
+            applywizz_id: badId,
+            selected_email: 'user@example.com'
+        });
+        assert.equal(saveRes.status, 400);
+
+        const resetRes = await actions.resetClientCredentialsAction(badId);
+        assert.equal(resetRes.status, 400);
+    }
+
+    assert.equal(unlinked.length, 0);
+    assert.equal(queries.length, 0);
+});
+
 test('runClientAction enforces blacklist and daily cap unless extend_cap is set', async () => {
     const { deps } = createBaseDeps({
         blacklistedClients: new Set(['BLK_1']),
@@ -282,4 +312,18 @@ test('archiveSummaryAction and archiveScrapedJobsAction handle counts and concur
     assert.equal(ok.status, 200);
     assert.equal(ok.body.archived_count, 1);
     assert.equal(state.isArchivingInProgress, false);
+});
+
+test('runClientAction returns 503 when daily cap query fails', async () => {
+    const { deps, logs } = createBaseDeps({
+        getTodayClientCompletedCount: async () => {
+            throw new Error('DB connection lost');
+        }
+    });
+    const actions = createControlActions(deps);
+
+    const res = await actions.runClientAction({ applywizz_id: 'CAP_ERR' });
+    assert.equal(res.status, 503);
+    assert.match(res.body.error, /Unable to verify daily completion cap/);
+    assert.ok(logs.some(msg => msg.includes('[CAP-QUERY ERROR]') && msg.includes('DB connection lost')));
 });
