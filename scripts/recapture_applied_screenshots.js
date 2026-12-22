@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 const { chromium } = require('playwright');
 const { Pool } = require('pg');
 const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { redactSecrets } = require('../src/security/redactSecrets');
 
 // --- CLI ARGUMENT PARSING ---
 const args = process.argv.slice(2);
@@ -91,7 +92,7 @@ function sleep(ms) {
 function log(workerPrefix, clientId, msg) {
     const timestamp = new Date().toLocaleTimeString();
     const prefix = workerPrefix ? `[${workerPrefix}]` : '';
-    console.log(`[${timestamp}] ${prefix} [${clientId || 'SYSTEM'}] ${msg}`);
+    console.log(redactSecrets(`[${timestamp}] ${prefix} [${clientId || 'SYSTEM'}] ${msg}`));
 }
 
 function getS3KeyFromUrl(screenshotUrl, applywizz_id, company, job_name) {
@@ -103,7 +104,7 @@ function getS3KeyFromUrl(screenshotUrl, applywizz_id, company, job_name) {
     }
     const safeCompany = company ? company.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownCompany';
     const safeJobName = job_name ? job_name.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownJob';
-    return `${s3BasePath}/${applywizz_id}/${applywizz_id}|${safeCompany}|${safeJobName}.png`;
+    return `${s3BasePath.replace(/\/+$/, '')}/success/${applywizz_id}/${applywizz_id}|${safeCompany}|${safeJobName}.png`;
 }
 
 // --- SHARED RUN COUNTERS ---

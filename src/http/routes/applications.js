@@ -15,6 +15,7 @@
  * TIMESTAMP/DATE columns can shift them.
  */
 const express = require('express');
+const { INTERNAL_ERROR } = require('../internalError');
 
 const COMPLETED_STATUS = 'Completed';
 const EMAIL_RECEIVED_STATUSES = new Set(['received', 'success', 'verified', 'email received', 'connected']);
@@ -176,7 +177,7 @@ function createApplicationsRouter({ queryDB }) {
         try {
             res.json(await run(values));
         } catch (err) {
-            res.status(500).json({ detail: err.message });
+            res.status(500).json({ detail: INTERNAL_ERROR });
         }
     };
 

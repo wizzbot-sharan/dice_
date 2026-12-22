@@ -58,7 +58,7 @@ test('graph-data JSON and XML keep their content types and response formats', as
     });
 });
 
-test('graph-data XML escapes query parameters and error messages', async () => {
+test('graph-data XML escapes query parameters and hides internal errors', async () => {
     await withServer(async () => [], async base => {
         const xml = await fetch(
             `${base}/api/analytics/graph-data.xml?tz=${encodeURIComponent('UTC"><injected/>')}&from=${encodeURIComponent('2026-12<t>')}&to=${encodeURIComponent('2026-12&"')}&date=${encodeURIComponent("2026-12'<")}`
@@ -80,6 +80,6 @@ test('graph-data XML escapes query parameters and error messages', async () => {
         assert.equal(xml.status, 500);
         const body = await xml.text();
         assert.equal(body.includes('<script>'), false);
-        assert.match(body, /<Message>&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;<\/Message>/);
+        assert.match(body, /<Message>Internal server error<\/Message>/);
     });
 });

@@ -2,6 +2,7 @@ const nodeFs = require('fs');
 const nodePath = require('path');
 const { createJobQueueState } = require('../automation/jobQueue');
 const { buildExistingJobKeys, filterUnqueuedJobs } = require('../automation/queueHelpers');
+const { INTERNAL_ERROR } = require('./internalError');
 
 function parseArrayIfNeeded(key, val) {
     if (typeof val === 'string') {
@@ -135,7 +136,7 @@ function createControlActions(deps) {
             sysLog(`Queue manually purged via Dashboard API. Cleared ${deletedCount} items from memory.`);
             return { status: 200, body: { message: 'Queue Purged Successfully', cleared: deletedCount } };
         } catch (err) {
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -185,7 +186,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`ERROR purging client [${body?.applywizz_id}]: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -205,7 +206,7 @@ function createControlActions(deps) {
             return { status: 200, body: rows };
         } catch (err) {
             sysLog(`ERROR fetching blacklisted clients: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -252,7 +253,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`ERROR blacklisting client [${body?.applywizz_id}]: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -280,7 +281,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`ERROR restoring client [${applywizz_id}]: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -369,7 +370,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`[CREDENTIALS ERROR] Failed to save credentials for [${body?.applywizz_id}]: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -431,7 +432,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`[CREDENTIALS ERROR] Failed to reset credentials for [${applywizz_id}]: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -583,7 +584,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`ERROR in /api/run-client: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -600,7 +601,7 @@ function createControlActions(deps) {
 
             return { status: 200, body: { message: 'Automation started successfully.' } };
         } catch (e) {
-            return { status: 500, body: { error: e.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -698,7 +699,7 @@ function createControlActions(deps) {
         try {
             resolveSyncApiUrls();
         } catch (err) {
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
         sysLog('Client Sync activated via Dashboard.');
         syncClientsTask().catch(err => sysLog(`SYNC RUN ERROR: ${err.message}`));
@@ -723,7 +724,7 @@ function createControlActions(deps) {
                 isArchiving: getIsArchivingInProgress()
             } };
         } catch (err) {
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         }
     };
 
@@ -807,7 +808,7 @@ function createControlActions(deps) {
             } };
         } catch (err) {
             sysLog(`[ARCHIVE] Error during archive process: ${err.message}`);
-            return { status: 500, body: { error: err.message } };
+            return { status: 500, body: { error: INTERNAL_ERROR } };
         } finally {
             setIsArchivingInProgress(false);
         }

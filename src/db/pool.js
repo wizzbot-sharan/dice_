@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const { redactSecrets } = require('../security/redactSecrets');
 
 function createDbPool({ connectionString, max, PoolClass = Pool } = {}) {
     let pool = null;
@@ -13,7 +14,7 @@ function createDbPool({ connectionString, max, PoolClass = Pool } = {}) {
         });
 
         pool.on('error', (err) => {
-            console.error('[DATABASE POOL ERROR] Unexpected error on idle client:', err.message);
+            console.error('[DATABASE POOL ERROR] Unexpected error on idle client:', redactSecrets(err.message));
         });
     }
 

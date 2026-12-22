@@ -29,11 +29,11 @@ test('buildFailureS3Keys sanitizes identifiers and formats PNG and JSON debug ke
 
     assert.equal(
         keys.pngKey,
-        'dice-screenshots/debug-failures/RUN-2026-12-17/AWL-101/1700000000000_Acme - Corp-_Senior- Node.js -Dev-.png'
+        'dice-screenshots/failures/RUN-2026-12-17/AWL-101/1700000000000_Acme - Corp-_Senior- Node.js -Dev-.png'
     );
     assert.equal(
         keys.jsonKey,
-        'dice-screenshots/debug-failures/RUN-2026-12-17/AWL-101/1700000000000_Acme - Corp-_Senior- Node.js -Dev-.json'
+        'dice-screenshots/failures/RUN-2026-12-17/AWL-101/1700000000000_Acme - Corp-_Senior- Node.js -Dev-.json'
     );
 });
 

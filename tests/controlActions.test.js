@@ -339,7 +339,7 @@ test('syncClientsAction fails closed when CRM API URLs are missing and uses conf
         const unconfigured = createControlActions(deps);
         const denied = await unconfigured.syncClientsAction();
         assert.equal(denied.status, 500);
-        assert.match(denied.body.error, /ACTIVE_CLIENTS_API_URL/);
+        assert.equal(denied.body.error, 'Internal server error');
 
         const fetchedUrls = [];
         const configured = createControlActions({

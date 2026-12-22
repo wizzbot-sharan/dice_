@@ -1,5 +1,6 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
+const { redactSecrets } = require('../src/security/redactSecrets');
 const { Client } = require('pg');
 
 async function main() {
@@ -52,7 +53,8 @@ async function main() {
             for (const job of batch) {
                 const safeCompany = job.company ? job.company.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownCompany';
                 const safeJobName = job.name ? job.name.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownJob';
-                const objectKey = `${basePath}/${job.applywizz_id}/${job.applywizz_id}|${safeCompany}|${safeJobName}.png`;
+                const cleanBase = basePath.replace(/\/+$/, '');
+                const objectKey = `${cleanBase}/success/${job.applywizz_id}/${job.applywizz_id}|${safeCompany}|${safeJobName}.png`;
                 const screenshotUrl = `https://${bucket}.s3.${region}.amazonaws.com/${encodeURI(objectKey)}`;
 
                 valueClauses.push(`($${pIdx++}::int, $${pIdx++}::text)`);
@@ -93,7 +95,7 @@ async function main() {
         console.log('Sample updated rows:', JSON.stringify(sample.rows, null, 2));
 
     } catch (err) {
-        console.error('Error during backfill:', err);
+        console.error('Error during backfill:', redactSecrets(err.message));
     } finally {
         await pg.end();
     }

@@ -1,4 +1,6 @@
 const express = require('express');
+const { INTERNAL_ERROR } = require('../internalError');
+const { redactSecrets } = require('../../security/redactSecrets');
 const { TZ_MAP, getTimeFilter } = require('../timeFilter');
 
 function escapeXml(value) {
@@ -39,7 +41,7 @@ function createAnalyticsRouter({ queryDB }) {
 
             res.json(rows);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -132,7 +134,7 @@ function createAnalyticsRouter({ queryDB }) {
 
             res.json(hourlyData);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -340,9 +342,9 @@ ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.
         } catch (err) {
             if (format === 'xml') {
                 res.type('application/xml');
-                return res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><Error><Message>${escapeXml(err.message)}</Message></Error>`);
+                return res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><Error><Message>${INTERNAL_ERROR}</Message></Error>`);
             }
-            res.status(500).json({ error: err.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     }
 
@@ -373,7 +375,7 @@ ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.
                 const activeRes = await queryDB("SELECT COUNT(DISTINCT applywizz_id) as count FROM clients_additional_info WHERE applywizz_id IS NOT NULL AND applywizz_id NOT IN (SELECT applywizz_id FROM dicev2_blacklisted_clients)");
                 activeClientsCount = parseInt(activeRes[0]?.count || 0, 10);
             } catch (e) {
-                console.error("Error fetching active clients count:", e.message);
+                console.error("Error fetching active clients count:", redactSecrets(e.message));
             }
 
             // 2. Client list joined with counts in the date filter
@@ -444,7 +446,7 @@ ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.
                 clients: clientsRes
             });
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -470,7 +472,7 @@ ${hours.map(h => `    <Hour index="${h.hour}" label="${h.label}" timeRange="${h.
         `, params);
             res.json(errors);
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 

@@ -25,6 +25,7 @@ const { completeScheduledMerge } = require('./src/automation/scheduledMergeHando
 const { createSerialOperation, createSingleFlight } = require('./src/automation/lifecycleCoordination');
 const { createDbPool } = require('./src/db/pool');
 const { createSchemaInitializer } = require('./src/db/schema');
+const { redactSecrets } = require('./src/security/redactSecrets');
 
 // --- DATABASE SETUP (CONNECTION POOL) ---
 const { pool, queryDB } = createDbPool({
@@ -61,7 +62,7 @@ async function flushLogs() {
             await queryDB(queryText, flatParams);
         }
     } catch (err) {
-        console.error('[LOG FLUSH ERROR] Failed to flush batch logs to DB:', err.message);
+        console.error('[LOG FLUSH ERROR] Failed to flush batch logs to DB:', redactSecrets(err.message));
     } finally {
         isFlushingLogs = false;
     }
@@ -162,7 +163,7 @@ async function initializeDailyRun(targetDate, runId) {
 
 // --- LOGGING HELPERS ---
 function sysLog(msg) {
-    const text = `[SYSTEM] ${msg}`;
+    const text = redactSecrets(`[SYSTEM] ${msg}`);
     console.log(text);
     if (pool) {
         logBuffer.push({ applywizz_id: 'SYSTEM', message: text });
@@ -172,7 +173,7 @@ function sysLog(msg) {
     }
 }
 function log(applywizz_id, msg) {
-    const text = `[${applywizz_id}] ${msg}`;
+    const text = redactSecrets(`[${applywizz_id}] ${msg}`);
     console.log(text);
     if (pool) {
         logBuffer.push({ applywizz_id: applywizz_id || 'UNKNOWN', message: text });
@@ -895,7 +896,7 @@ app.listen(PORT, '0.0.0.0', () => {
 });
 
 // --- SERVER ENTRY POINT ---
-initializeDatabase().catch(e => console.error("DB Init Error:", e));
+initializeDatabase().catch(e => console.error("DB Init Error:", redactSecrets(e.message)));
 
 // Schedule Daily Hard Stop at 2:00 AM IST (Asia/Kolkata)
 cron.schedule('0 2 * * *', async () => {
@@ -932,7 +933,7 @@ async function gracefulShutdown(signal) {
         await flushLogs();
         console.log('[SYSTEM] Buffered logs successfully flushed.');
     } catch (err) {
-        console.error('[SYSTEM] Error flushing logs on shutdown:', err.message);
+        console.error('[SYSTEM] Error flushing logs on shutdown:', redactSecrets(err.message));
     }
 
     if (globalBrowser) {
@@ -948,7 +949,7 @@ async function gracefulShutdown(signal) {
             await pool.end();
             console.log('[SYSTEM] Database connection pool closed cleanly.');
         } catch (err) {
-            console.error('[SYSTEM] Error closing database pool:', err.message);
+            console.error('[SYSTEM] Error closing database pool:', redactSecrets(err.message));
         }
     }
 

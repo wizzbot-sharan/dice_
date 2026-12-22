@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { INTERNAL_ERROR } = require('./internalError');
 
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -68,7 +69,7 @@ function createLoginHandler(config = process.env) {
             }
             return res.status(401).json({ error: 'Invalid username or password' });
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     };
 }

@@ -38,6 +38,16 @@ test('POST /api/run-client preserves the cap confirmation response', async () =>
     });
 });
 
+test('unexpected control errors do not expose connection details', async () => {
+    await withServer({
+        runClient: async () => { throw new Error('failed for postgres://user:secret@db.example.test/app'); }
+    }, async base => {
+        const response = await fetch(`${base}/api/run-client`, { method: 'POST' });
+        assert.equal(response.status, 500);
+        assert.deepEqual(await response.json(), { error: 'Internal server error' });
+    });
+});
+
 test('POST /api/purge-client passes request body and preserves the action response', async () => {
     let received;
     await withServer({
@@ -138,10 +148,10 @@ test('maintenance controls preserve their methods, statuses, and action bodies',
     ]);
 });
 
-test('maintenance control action rejection uses the existing 500 JSON shape', async () => {
+test('maintenance control action rejection does not expose internal errors', async () => {
     await withServer({ archiveSummary: async () => { throw new Error('query failed'); } }, async base => {
         const response = await fetch(`${base}/api/archive-summary`);
         assert.equal(response.status, 500);
-        assert.deepEqual(await response.json(), { error: 'query failed' });
+        assert.deepEqual(await response.json(), { error: 'Internal server error' });
     });
 });
