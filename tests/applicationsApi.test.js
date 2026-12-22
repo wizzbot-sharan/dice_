@@ -150,11 +150,11 @@ test('missing or invalid params return 422 without querying', async () => {
     assert.equal(called, false);
 });
 
-test('database errors return 500 with detail', async () => {
-    const queryDB = async () => { throw new Error('boom'); };
+test('database errors do not expose connection details', async () => {
+    const queryDB = async () => { throw new Error('failed for postgres://user:secret@db.example.test/app'); };
     await withServer(queryDB, async (base) => {
         const res = await fetch(`${base}/api/applications/daywise?applywizz_id=AWL-1`);
         assert.equal(res.status, 500);
-        assert.deepEqual(await res.json(), { detail: 'boom' });
+        assert.deepEqual(await res.json(), { detail: 'Internal server error' });
     });
 });

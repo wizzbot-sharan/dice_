@@ -46,7 +46,7 @@ function buildFailureS3Keys({ basePath, runId, applywizzId, company, jobName, ti
     const safeCompany = sanitizeKeySegment(company, 'UnknownCompany');
     const safeJobName = sanitizeKeySegment(jobName, 'UnknownJob');
     const prefix = cleanBase ? `${cleanBase}/` : '';
-    const stem = `${prefix}debug-failures/${safeRunId}/${safeClient}/${timestamp}_${safeCompany}_${safeJobName}`;
+    const stem = `${prefix}failures/${safeRunId}/${safeClient}/${timestamp}_${safeCompany}_${safeJobName}`;
     return {
         pngKey: `${stem}.png`,
         jsonKey: `${stem}.json`

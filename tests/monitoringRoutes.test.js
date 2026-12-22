@@ -29,7 +29,7 @@ test('GET /api/runs returns rows and preserves database error response', async (
     await withServer({ queryDB: async () => { throw new Error('db unavailable'); }, flushLogs: async () => {}, loadScreenshot: async () => null }, async base => {
         const response = await fetch(`${base}/api/runs`);
         assert.equal(response.status, 500);
-        assert.deepEqual(await response.json(), { error: 'db unavailable' });
+        assert.deepEqual(await response.json(), { error: 'Internal server error' });
     });
 });
 
@@ -95,7 +95,7 @@ test('GET /api/failures/export returns filtered mid-apply failures as JSON and C
     }, async base => {
         const errRes = await fetch(`${base}/api/failures/export`);
         assert.equal(errRes.status, 500);
-        assert.deepEqual(await errRes.json(), { error: 'export query failed' });
+        assert.deepEqual(await errRes.json(), { error: 'Internal server error' });
     });
 });
 

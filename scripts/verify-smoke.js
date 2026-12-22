@@ -20,7 +20,7 @@ function startVerificationServer() {
     return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [SERVER_PATH], {
             env: {
-                ...process.env,
+                PATH: process.env.PATH,
                 VERIFY_PORT: PORT,
                 DASHBOARD_USERNAME: SMOKE_USERNAME,
                 DASHBOARD_PASSWORD: SMOKE_PASSWORD,

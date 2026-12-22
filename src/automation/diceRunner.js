@@ -3,6 +3,7 @@ const defaultPath = require('path');
 const { createJobQueueState: defaultCreateJobQueueState } = require('./jobQueue');
 const { createBrowserLaunchOwner } = require('./lifecycleCoordination');
 const defaultFailureDiagnostics = require('../integrations/failureDiagnostics');
+const { redactSecrets } = require('../security/redactSecrets');
 
 function createDiceRunner({
     chromium,
@@ -111,6 +112,7 @@ function createDiceRunner({
         await updateJobStatus(job, 'PROCESSING');
         const jobLogs = [];
         const jobLog = (message) => {
+            message = redactSecrets(message);
             jobLogs.push(message);
             if (jobLogs.length > 20) jobLogs.shift();
             log(applywizz_id, message);
@@ -298,7 +300,8 @@ function createDiceRunner({
             if (s3 && process.env.AWS_BUCKET_NAME && process.env.AWS_S3_BASE_PATH) {
                 const safeCompany = company ? company.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownCompany';
                 const safeJobName = job_name ? job_name.replace(/[/\\?%*:|"<>\x00-\x1F]/g, '-') : 'UnknownJob';
-                const objectKey = `${process.env.AWS_S3_BASE_PATH}/${applywizz_id}/${applywizz_id}|${safeCompany}|${safeJobName}.png`;
+                const cleanBasePath = process.env.AWS_S3_BASE_PATH.replace(/\/+$/, '');
+                const objectKey = `${cleanBasePath}/success/${applywizz_id}/${applywizz_id}|${safeCompany}|${safeJobName}.png`;
 
                 await s3.send(new PutObjectCommand({
                     Bucket: process.env.AWS_BUCKET_NAME,
@@ -328,9 +331,10 @@ function createDiceRunner({
             }
 
         } catch (error) {
-            jobLog(`ERROR [${currentStage}]: ${error.message}`);
+            const safeError = redactSecrets(error.message);
+            jobLog(`ERROR [${currentStage}]: ${safeError}`);
             jobStatus = 'Failed';
-            jobReason = error.message;
+            jobReason = safeError;
             emailProof = { status: "failed application" };
 
             const {
@@ -340,7 +344,7 @@ function createDiceRunner({
                 buildFailureDebugPayload
             } = failureDiagnostics;
 
-            if (shouldCaptureFailureArtifacts(error.message)) {
+            if (shouldCaptureFailureArtifacts(safeError)) {
                 let pageUrl = '';
                 let pageTitle = '';
                 let headingText = '';
@@ -357,7 +361,7 @@ function createDiceRunner({
 
                 jobReason = formatFailureReason({
                     stage: currentStage,
-                    errorMessage: error.message,
+                    errorMessage: safeError,
                     pageUrl,
                     headingText
                 });
@@ -394,7 +398,7 @@ function createDiceRunner({
                             company,
                             jobUrl: url,
                             stage: currentStage,
-                            errorMessage: error.message,
+                            errorMessage: safeError,
                             pageUrl,
                             pageTitle,
                             headingText,
@@ -416,7 +420,7 @@ function createDiceRunner({
                 }
             }
 
-            if (error.message.includes('Login Failed')) {
+            if (safeError.includes('Login Failed')) {
                 job.fatalLoginError = true;
             }
         } finally {

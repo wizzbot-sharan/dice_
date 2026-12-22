@@ -1,5 +1,6 @@
 const express = require('express');
 const { getTimeFilter } = require('../timeFilter');
+const { INTERNAL_ERROR } = require('../internalError');
 
 function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
     const router = express.Router();
@@ -34,7 +35,7 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
         `);
             res.json(runs);
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -60,7 +61,7 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
         `, params);
             res.json(jobs);
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -80,7 +81,7 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
             res.setHeader('Cache-Control', 'public, max-age=86400');
             screenshot.body.pipe(res);
         } catch (err) {
-            res.status(500).send(`Error loading screenshot: ${err.message}`);
+            res.status(500).send(INTERNAL_ERROR);
         }
     });
 
@@ -94,7 +95,7 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
         `);
             res.json(logs);
         } catch (e) {
-            res.status(500).json({ error: e.message });
+            res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 
@@ -149,7 +150,7 @@ function createMonitoringRouter({ queryDB, flushLogs, loadScreenshot }) {
 
             return res.json(enriched);
         } catch (e) {
-            return res.status(500).json({ error: e.message });
+            return res.status(500).json({ error: INTERNAL_ERROR });
         }
     });
 

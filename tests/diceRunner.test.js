@@ -275,13 +275,17 @@ test('runAutomation cleans up activeUsers, activeWorkers, and context when globa
         let checkQueueCalls = 0;
         let liveQueue = [{ id: 1, applywizz_id: 'U1', url: 'https://dice.com/job/1', status: 'PENDING' }];
         let backlog = [];
+        let storedReason;
 
         const runner = createDiceRunner({
             chromium: { launch: async () => globalBrowser },
             getRunState: () => ({ isRunActive: true, currentRunId: 'RUN-1', globalBrowser }),
             setGlobalBrowser: () => {},
             isWithinOperatingHours: () => true,
-            queryDB: async () => [],
+            queryDB: async (sql, params) => {
+                if (sql.includes('INSERT INTO dicev2_applied_jobs')) storedReason = params[5];
+                return [];
+            },
             log: () => {},
             sysLog: () => {},
             updateJobStatus: async (job, status) => {
@@ -307,7 +311,7 @@ test('runAutomation cleans up activeUsers, activeWorkers, and context when globa
         });
 
         await runner.runAutomation(liveQueue[0]);
-        return { activeUsers, activeWorkers, checkQueueCalls };
+        return { activeUsers, activeWorkers, checkQueueCalls, storedReason };
     }
 
     const nullRes = await runWithBrowser(null);
@@ -316,11 +320,12 @@ test('runAutomation cleans up activeUsers, activeWorkers, and context when globa
     assert.equal(nullRes.checkQueueCalls, 1);
 
     const newContextErrRes = await runWithBrowser({
-        newContext: async () => { throw new Error('context launch failed'); }
+        newContext: async () => { throw new Error('context launch failed for postgres://user:secret@db.example.test/app'); }
     });
     assert.equal(newContextErrRes.activeUsers.has('U1'), false);
     assert.equal(newContextErrRes.activeWorkers, 0);
     assert.equal(newContextErrRes.checkQueueCalls, 1);
+    assert.equal(newContextErrRes.storedReason.includes('secret'), false);
 
     let contextClosed = false;
     const newPageErrRes = await runWithBrowser({

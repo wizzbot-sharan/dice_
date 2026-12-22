@@ -1,4 +1,5 @@
 const express = require('express');
+const { INTERNAL_ERROR } = require('../internalError');
 
 function createControlsRouter({ actions }) {
     const router = express.Router();
@@ -8,7 +9,7 @@ function createControlsRouter({ actions }) {
             const result = await actions[actionName](getInput(req));
             return res.status(result.status).json(result.body);
         } catch (err) {
-            return res.status(500).json({ error: err.message });
+            return res.status(500).json({ error: INTERNAL_ERROR });
         }
     };
 
